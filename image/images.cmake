@@ -678,7 +678,7 @@ if(DEFINED EFI_PLATFORM_ID)
         libernt_standard_disk_ids()
     endif()
     set(_preinstall_uefi_driver_files ${_uefi_driver_files})
-    if(DBG AND NOT _preinstall_uefi_driver_files)
+    if((DBG OR BOOTLOADER_NETWORK) AND NOT _preinstall_uefi_driver_files)
         file(GLOB _preinstall_uefi_driver_files CONFIGURE_DEPENDS
             "${LIBERNT_SOURCE_DIR}/media/boot/uefi_drivers/${ARCH}/*.efi")
     endif()
