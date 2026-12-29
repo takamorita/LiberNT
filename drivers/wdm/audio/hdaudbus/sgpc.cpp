@@ -358,7 +358,30 @@ HDAGraphicsPowerInterfaceCallback(
 
         PGRAPHICSWORKITEM_CONTEXT workItemContext = GraphicsWorkitem_GetContext(workItem);
         workItemContext->FdoContext = fdoCtx;
-        workItemContext->GPUDeviceSymlink = *devNotificationStruct->SymbolicLinkName;
+
+        /* The caller owns the symbolic link name only until this callback returns */
+        PUNICODE_STRING linkName = devNotificationStruct->SymbolicLinkName;
+        WDF_OBJECT_ATTRIBUTES memoryAttributes;
+        WDFMEMORY linkMemory;
+        PVOID linkBuffer;
+
+        if (linkName->Length == 0) {
+            WdfObjectDelete(workItem);
+            return STATUS_INVALID_PARAMETER;
+        }
+
+        WDF_OBJECT_ATTRIBUTES_INIT(&memoryAttributes);
+        memoryAttributes.ParentObject = workItem;
+        status = WdfMemoryCreate(&memoryAttributes, NonPagedPool, SKLHDAUDBUS_POOL_TAG,
+            linkName->Length, &linkMemory, &linkBuffer);
+        if (!NT_SUCCESS(status)) {
+            WdfObjectDelete(workItem);
+            return status;
+        }
+        RtlCopyMemory(linkBuffer, linkName->Buffer, linkName->Length);
+        workItemContext->GPUDeviceSymlink.Buffer = (PWCH)linkBuffer;
+        workItemContext->GPUDeviceSymlink.Length = linkName->Length;
+        workItemContext->GPUDeviceSymlink.MaximumLength = linkName->Length;
 
         WdfWorkItemEnqueue(workItem);
     }
