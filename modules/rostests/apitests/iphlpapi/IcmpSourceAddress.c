@@ -32,7 +32,7 @@ static VOID CheckReply(PCSTR Name, IPAddr Destination, ICMP_ECHO_REPLY *Reply)
 {
     ULONG Index, Wrong = 0;
 
-    ok(Reply->Status == IP_SUCCESS, "%s: got status %lu\n", Name, Reply->Status);
+    ok(Reply->Status == IP_SUCCESS, "%s: got status %lu\n", Name, (ULONG)Reply->Status);
     ok(Reply->Address == Destination, "%s: got a reply from %08lx\n", Name, ntohl(Reply->Address));
     ok(Reply->DataSize == ECHO_SIZE, "%s: got %u bytes\n", Name, Reply->DataSize);
     if (Reply->DataSize != ECHO_SIZE)
