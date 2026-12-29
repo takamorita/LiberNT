@@ -914,6 +914,7 @@ Fdo_EvtDeviceReleaseHardware(
 
     if (fdoCtx->GraphicsNotificationHandle) {
         IoUnregisterPlugPlayNotification(fdoCtx->GraphicsNotificationHandle);
+        fdoCtx->GraphicsNotificationHandle = NULL;
     }
 
     if (fdoCtx->nhlt) {

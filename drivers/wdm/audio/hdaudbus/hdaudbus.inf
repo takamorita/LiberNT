@@ -40,7 +40,8 @@ ExcludeFromSelect = *
 %HdAudio.DeviceDesc% = HdAudBus_Device, PCI\VEN_8086&DEV_43C8&CC_0401 ; Intel Tiger Lake-H
 %HdAudio.DeviceDesc% = HdAudBus_Device, PCI\VEN_8086&DEV_51C8&CC_0401 ; Intel Alder Lake-P
 %HdAudio.DeviceDesc% = HdAudBus_Device, PCI\VEN_8086&DEV_51CC&CC_0401 ; Intel Alder Lake-M
-%HdAudio.DeviceDesc% = HdAudBus_Device, PCI\VEN_8086&DEV_54C8&CC_0401 ; Intel Alder Lake-N
+%HdAudio.DeviceDesc% = HdAudBus_IntelGfx_Device, PCI\VEN_8086&DEV_54C8&CC_0401 ; Intel Alder Lake-N
+%HdAudio.DeviceDesc% = HdAudBus_IntelGfx_Device, PCI\VEN_8086&DEV_54C8&CC_0403 ; Intel Alder Lake-N
 %HdAudio.DeviceDesc% = HdAudBus_Device, PCI\VEN_8086&DEV_51CA&CC_0401 ; Intel Raptor Lake-P
 %HdAudio.DeviceDesc% = HdAudBus_Device, PCI\VEN_8086&DEV_7E28&CC_0401 ; Intel Meteor Lake-P
 %HdAudio.DeviceDesc% = HdAudBus_Device, PCI\VEN_8086&DEV_7728&CC_0401 ; Intel Arrow Lake-P
@@ -63,7 +64,8 @@ ExcludeFromSelect = *
 %HdAudio.DeviceDesc% = HdAudBus_Device, PCI\VEN_8086&DEV_43C8&CC_0401 ; Intel Tiger Lake-H
 %HdAudio.DeviceDesc% = HdAudBus_Device, PCI\VEN_8086&DEV_51C8&CC_0401 ; Intel Alder Lake-P
 %HdAudio.DeviceDesc% = HdAudBus_Device, PCI\VEN_8086&DEV_51CC&CC_0401 ; Intel Alder Lake-M
-%HdAudio.DeviceDesc% = HdAudBus_Device, PCI\VEN_8086&DEV_54C8&CC_0401 ; Intel Alder Lake-N
+%HdAudio.DeviceDesc% = HdAudBus_IntelGfx_Device, PCI\VEN_8086&DEV_54C8&CC_0401 ; Intel Alder Lake-N
+%HdAudio.DeviceDesc% = HdAudBus_IntelGfx_Device, PCI\VEN_8086&DEV_54C8&CC_0403 ; Intel Alder Lake-N
 %HdAudio.DeviceDesc% = HdAudBus_Device, PCI\VEN_8086&DEV_51CA&CC_0401 ; Intel Raptor Lake-P
 %HdAudio.DeviceDesc% = HdAudBus_Device, PCI\VEN_8086&DEV_7E28&CC_0401 ; Intel Meteor Lake-P
 %HdAudio.DeviceDesc% = HdAudBus_Device, PCI\VEN_8086&DEV_7728&CC_0401 ; Intel Arrow Lake-P
@@ -87,6 +89,20 @@ HKR,Settings,DeviceDescription_FUNC_01,,"Audio Device on High Definition Audio B
 HKR,Settings,DeviceDescription_FUNC_02,,"Modem Device on High Definition Audio Bus"
 HKR,Settings,DeviceDescription_Default,,"Unknown Device on High Definition Audio Bus"
 HKR,Settings,DeviceLocation,,"Internal High Definition Audio Bus"
+
+; The display codec shares its power with the graphics device
+[HdAudBus_IntelGfx_Device]
+CopyFiles = HdAudBus.CopyList
+AddReg = HdAudBus.AddReg, HdAudBus.IntelGfx.AddReg
+
+[HdAudBus.IntelGfx.AddReg]
+HKR,Settings,GfxSharedCodecAddress,0x00010001,2
+
+[HdAudBus_IntelGfx_Device.HW]
+AddReg = HdAudBus.HW.AddReg
+
+[HdAudBus_IntelGfx_Device.Services]
+AddService = HDAudBus, 0x00000002, HdAudBus.Service
 
 [HdAudBus_Device.HW]
 AddReg = HdAudBus.HW.AddReg
