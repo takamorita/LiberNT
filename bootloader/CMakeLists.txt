@@ -5,6 +5,8 @@
 ## COPYRIGHT:   Copyright 2026 Ahmed ARIF <arif.ing@outlook.com>
 ##
 
+option(BOOTLOADER_NETWORK "Build httpsync and the HTTP disk image download into the OS loader" ${DBG})
+
 if(KDBG AND NOT _WINKD_)
     set_property(SOURCE winload/main.c APPEND PROPERTY COMPILE_DEFINITIONS OSL_HAS_LIBERNT_DEBUGGER)
 endif()
@@ -219,7 +221,7 @@ if(ARCH STREQUAL "ppc")
 else()
     bootloader_efi_application(bootmgfw EfiEntry)
     add_cd_file(TARGET bootmgfw DESTINATION libernt/Boot/EFI NO_CAB FOR all)
-    if(DBG)
+    if(BOOTLOADER_NETWORK)
         # winload/httpsync.c needs them where the firmware has no network; Setup puts them on the system partition
         file(GLOB _uefi_network_drivers CONFIGURE_DEPENDS "${LIBERNT_SOURCE_DIR}/media/boot/uefi_drivers/${ARCH}/*.efi")
         foreach(_uefi_network_driver ${_uefi_network_drivers})
@@ -334,7 +336,7 @@ endif()
 
 if(NOT ARCH STREQUAL "ppc")
     list(APPEND WINLOAD_SOURCE uefi/memory.c)
-    if(DBG)
+    if(BOOTLOADER_NETWORK)
         list(APPEND WINLOAD_SOURCE
             net/nicsnp.c
             net/uefidhcp.c
@@ -361,8 +363,9 @@ list(APPEND WINLOAD_COMMON_SOURCE
     winload/startup.c
     winload/install.c)
 
-if(DBG)
+if(BOOTLOADER_NETWORK)
     list(APPEND WINLOAD_COMMON_SOURCE winload/httpsync.c)
+    set_property(SOURCE winload/main.c APPEND PROPERTY COMPILE_DEFINITIONS OSL_HAS_NETWORK)
 endif()
 
 if(WINLOAD_ASM_SOURCE)
@@ -378,7 +381,7 @@ if(WINLOAD_ASM_SOURCE)
         bootloader_efi_application(winload EfiEntry)
     endif()
     target_link_libraries(winload bootwim bootntfs)
-    if(DBG AND NOT ARCH STREQUAL "ppc")
+    if(BOOTLOADER_NETWORK AND NOT ARCH STREQUAL "ppc")
         target_link_libraries(winload basicnic)
     endif()
     if(MSVC)

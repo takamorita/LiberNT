@@ -424,7 +424,7 @@ OslMain(VOID)
 {
     CHAR SystemRoot[OSL_PATH_CHARS], Directory[OSL_PATH_CHARS], Options[OSL_OPTIONS_CHARS];
     CHAR Url[OSL_PATH_CHARS], Hash[OSL_HASH_CHARS];
-#if DBG
+#ifdef OSL_HAS_NETWORK
     CHAR Address[OSL_ADDRESS_CHARS];
 #endif
     PVOID Image = NULL;
@@ -497,7 +497,7 @@ OslMain(VOID)
 
     if (OslParameters.OsDevice.Ramdisk)
     {
-#if DBG
+#ifdef OSL_HAS_NETWORK
         if (OslGetOption(Options, OSL_DOWNLOAD_URL_OPTION, Url, sizeof(Url)))
         {
             Image = FwDownloadFile(Url,
@@ -532,7 +532,7 @@ OslMain(VOID)
     }
     else
     {
-#if DBG
+#ifdef OSL_HAS_NETWORK
         if (OslGetOption(Options, OSL_SYNC_URL_OPTION, Url, sizeof(Url)))
         {
             OslHttpSync(&OsDevice,
