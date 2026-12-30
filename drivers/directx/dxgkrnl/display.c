@@ -644,11 +644,11 @@ DxgkpFindWin32kSession(
     return NULL;
 }
 
-/* Session 0 draws on the adapters of the console without taking their callouts from it */
+/* Session 0 draws on the adapters of the console without taking their callouts from it; a seat has no bridge */
 static
 NTSTATUS
 DxgkpBindWin32kSession(
-    _Inout_ PDXGKP_DISPLAY_BRIDGE Bridge,
+    _Inout_opt_ PDXGKP_DISPLAY_BRIDGE Bridge,
     _In_ PEPROCESS Process,
     _In_ PVIDEO_WIN32K_CALLBACKS Callbacks)
 {
@@ -671,7 +671,7 @@ DxgkpBindWin32kSession(
     ExInitializeRundownProtection(&NewSession->Rundown);
 
     KeAcquireSpinLock(&g_DisplayWin32kProcessLock, &OldIrql);
-    if (SessionId == 0 && Bridge->Win32kCallout != NULL && Bridge->Win32kSessionId != 0)
+    if (SessionId == 0 && Bridge != NULL && Bridge->Win32kCallout != NULL && Bridge->Win32kSessionId != 0)
     {
         Bound = DxgkpFindWin32kSession(Bridge->Win32kSessionId);
         Shared = Bound != NULL && PsGetProcessExitStatus(Bound->Process) == STATUS_PENDING;
@@ -693,10 +693,13 @@ DxgkpBindWin32kSession(
             NewSession = NULL;
         }
         Session->Callout = Callbacks->Callout;
-        Bridge->Win32kPhysDisp = Callbacks->PhysDisp;
-        Bridge->Win32kSessionId = SessionId;
-        Bridge->Win32kGeneration = Session->Generation;
-        InterlockedExchangePointer((PVOID *)&Bridge->Win32kCallout, (PVOID)Callbacks->Callout);
+        if (Bridge != NULL)
+        {
+            Bridge->Win32kPhysDisp = Callbacks->PhysDisp;
+            Bridge->Win32kSessionId = SessionId;
+            Bridge->Win32kGeneration = Session->Generation;
+            InterlockedExchangePointer((PVOID *)&Bridge->Win32kCallout, (PVOID)Callbacks->Callout);
+        }
     }
     KeReleaseSpinLock(&g_DisplayWin32kProcessLock, OldIrql);
 
@@ -777,11 +780,49 @@ DxgkpIsRemoteDisplayAdapter(
     return Remote;
 }
 
-/* A remote display adapter serves the session its instance names, or the next session started off the console (NewSession or NewSession_N); any other adapter serves the console */
+/* The seat that the settings of a source give it to, 0 for the console */
+static
+ULONG
+DxgkpSourceSeatId(
+    _In_ PDXGKRNL_ADAPTER Adapter,
+    _In_ D3DDDI_VIDEO_PRESENT_SOURCE_ID SourceId)
+{
+    UCHAR Buffer[FIELD_OFFSET(KEY_VALUE_PARTIAL_INFORMATION, Data) + sizeof(ULONG)] = { 0 };
+    PKEY_VALUE_PARTIAL_INFORMATION Info = (PKEY_VALUE_PARTIAL_INFORMATION)Buffer;
+    OBJECT_ATTRIBUTES Attributes;
+    UNICODE_STRING Name;
+    WCHAR SourceName[12];
+    WCHAR Path[256];
+    ULONG Length, SeatId = 0;
+    HANDLE Key;
+    NTSTATUS Status;
+
+    PAGED_CODE();
+    if (Adapter->DeviceRegistryPath.Buffer == NULL)
+        return 0;
+    Status = RtlStringCchPrintfW(SourceName, RTL_NUMBER_OF(SourceName), L"%04u", SourceId);
+    if (NT_SUCCESS(Status))
+        Status = DxgkpDisplayFormatSettingsPath(Adapter, SourceName, 0, Path, RTL_NUMBER_OF(Path));
+    if (!NT_SUCCESS(Status))
+        return 0;
+    RtlInitUnicodeString(&Name, Path);
+    InitializeObjectAttributes(&Attributes, &Name, OBJ_CASE_INSENSITIVE | OBJ_KERNEL_HANDLE, NULL, NULL);
+    if (!NT_SUCCESS(ZwOpenKey(&Key, KEY_QUERY_VALUE, &Attributes)))
+        return 0;
+    RtlInitUnicodeString(&Name, L"SeatId");
+    Status = ZwQueryValueKey(Key, &Name, KeyValuePartialInformation, Info, sizeof(Buffer), &Length);
+    if (NT_SUCCESS(Status) && Info->Type == REG_DWORD && Info->DataLength == sizeof(ULONG))
+        RtlCopyMemory(&SeatId, Info->Data, sizeof(SeatId));
+    ZwClose(Key);
+    return SeatId;
+}
+
+/* A remote display adapter serves the session its instance names, or the next session started off the console (NewSession or NewSession_N); a source with a seat serves the next one too, and any other adapter the console */
 static
 BOOLEAN
 DxgkpSessionMayUseAdapter(
     _In_ PDXGKRNL_ADAPTER Adapter,
+    _In_ ULONG SeatId,
     _In_ ULONG SessionId,
     _Out_ PBOOLEAN ForNewSession)
 {
@@ -796,14 +837,17 @@ DxgkpSessionMayUseAdapter(
 
     PAGED_CODE();
 
-    *ForNewSession = FALSE;
+    /* TODO: the seat that a new session is for; the first one off the console takes the source, a remote session too */
+    *ForNewSession = SeatId != 0;
     InstanceId = DxgkpAdapterInstanceId(Adapter);
     if (InstanceId == NULL)
-        return Console == 0 || Console == SessionId;
+        return DxgkHotPlugWorkCoreSessionMayUseSource(SeatId, Console, SessionId);
 
     Tail = DxgkpRemoteDisplayTail(InstanceId);
+    if (Tail != NULL)
+        *ForNewSession = FALSE;
     if (Tail == NULL)
-        May = Console == 0 || Console == SessionId;
+        May = DxgkHotPlugWorkCoreSessionMayUseSource(SeatId, Console, SessionId);
     /* TODO: a remote display adapter asked for by session 0; refused */
     else if (SessionId == 0)
         May = FALSE;
@@ -829,6 +873,7 @@ NTSTATUS
 DxgkpUseAdapterInSession(
     _Inout_ PULONG UseSessionId,
     _In_ PDXGKRNL_ADAPTER Adapter,
+    _In_ ULONG SeatId,
     _Inout_ PVIDEO_DEVICE_SESSION_STATUS SessionStatus)
 {
     PDXGKP_WIN32K_SESSION Owner;
@@ -851,7 +896,7 @@ DxgkpUseAdapterInSession(
         return STATUS_SUCCESS;
     }
 
-    May = DxgkpSessionMayUseAdapter(Adapter, SessionId, &ForNewSession);
+    May = DxgkpSessionMayUseAdapter(Adapter, SeatId, SessionId, &ForNewSession);
 
     KeAcquireSpinLock(&g_DisplayWin32kProcessLock, &OldIrql);
     if (May && ForNewSession && *UseSessionId != SessionId && DxgkpFindWin32kSession(SessionId) != NULL)
@@ -6845,7 +6890,7 @@ DxgkpDisplayDispatch(
             }
             else
             {
-                Status = DxgkpUseAdapterInSession(&Bridge->UseSessionId, Adapter, SessionStatus);
+                Status = DxgkpUseAdapterInSession(&Bridge->UseSessionId, Adapter, 0, SessionStatus);
                 if (NT_SUCCESS(Status))
                     BytesReturned = sizeof(VIDEO_DEVICE_SESSION_STATUS);
             }
@@ -8119,10 +8164,17 @@ DxgkpSourceDisplayControl(
 
             if (Callbacks == NULL || InputLength < sizeof(*Callbacks) || OutputLength < sizeof(*Callbacks))
                 return STATUS_BUFFER_TOO_SMALL;
-            /* The desktop display device carries the session's callout */
             Callbacks->pPhysDeviceObject = Adapter->PhysicalDeviceObject;
             Callbacks->bACPI = FALSE;
             Callbacks->DualviewFlags = 0;
+            /* The desktop display device carries the callout of the console's session; the session of a seat has only this one */
+            if (RequestorMode == KernelMode && Callbacks->Callout != NULL &&
+                DxgkpSourceSeatId(Adapter, Display->VidPnSourceId) != 0)
+            {
+                Status = DxgkpBindWin32kSession(NULL, IoGetCurrentProcess(), Callbacks);
+                if (!NT_SUCCESS(Status))
+                    return Status;
+            }
             *BytesReturned = sizeof(*Callbacks);
             return STATUS_SUCCESS;
         }
@@ -8135,7 +8187,9 @@ DxgkpSourceDisplayControl(
             {
                 return STATUS_BUFFER_TOO_SMALL;
             }
-            Status = DxgkpUseAdapterInSession(&Display->UseSessionId, Adapter, (PVIDEO_DEVICE_SESSION_STATUS)Buffer);
+            Status = DxgkpUseAdapterInSession(&Display->UseSessionId, Adapter,
+                                              DxgkpSourceSeatId(Adapter, Display->VidPnSourceId),
+                                              (PVIDEO_DEVICE_SESSION_STATUS)Buffer);
             if (NT_SUCCESS(Status))
                 *BytesReturned = sizeof(VIDEO_DEVICE_SESSION_STATUS);
             return Status;

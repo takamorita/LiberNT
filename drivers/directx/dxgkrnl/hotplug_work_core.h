@@ -355,6 +355,14 @@ FORCEINLINE BOOLEAN DxgkHotPlugWorkCoreRegistersSourceDisplays(_In_ BOOLEAN Disp
     return !DisplayOnly || HostsDesktop;
 }
 
+/* A source given to a seat serves a session started off the console, any other source the console */
+FORCEINLINE BOOLEAN DxgkHotPlugWorkCoreSessionMayUseSource(_In_ ULONG SeatId, _In_ ULONG ConsoleId, _In_ ULONG SessionId)
+{
+    if (SeatId != 0)
+        return SessionId != 0 && ConsoleId != 0 && ConsoleId != SessionId;
+    return ConsoleId == 0 || ConsoleId == SessionId;
+}
+
 /* GDI drawing goes straight to the miniport where no primary of the source's own stands between them */
 FORCEINLINE BOOLEAN DxgkHotPlugWorkCoreSourcePresentsGdi(_In_ ULONG SourceId, _In_ BOOLEAN DisplayOnly, _In_ BOOLEAN HostsDesktop)
 {
