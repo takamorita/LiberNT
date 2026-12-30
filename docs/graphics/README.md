@@ -1,6 +1,6 @@
-# Displays of several seats
+# Displays and input of several seats
 
-One graphics adapter can show the desktop of several sessions, each on displays of its own. A seat is a number that ties displays to a session. This page gives the rules for the seats of an adapter; `dxgkrnl` applies them, and each session's `win32k` sees only the displays of its seat.
+One graphics adapter can show the desktop of several sessions, each on displays, keyboards and mice of its own. A seat is a number that ties them to a session. This page gives the rules for the seats of an adapter. `dxgkrnl` divides the displays, and each session's `win32k` sees only the displays of its seat and opens only the input devices of its seat.
 
 ## Settings
 
@@ -8,11 +8,12 @@ One graphics adapter can show the desktop of several sessions, each on displays 
 |---|---|---|
 | `SeatId` | The settings of a source, `Control\Video\{...}\NNNN` | The seat the source belongs to. 0 or no value is the console. |
 | `SeatTargetId` | The same key | The output the source always drives. Without it the source has no fixed output, and a hot plug can move it. |
+| `SeatId` | The settings of an input device interface, `Control\DeviceClasses\{class}\##?#...\#\Device Parameters` | The seat a keyboard, a mouse, a HID device or a touch device belongs to. 0 or no value is the console. |
 | `NextSessionSeatId` | `Control\GraphicsDrivers` | The seat of the next session that starts. 0 or no value gives that session no display of a seat. |
 
 `DxgkDisplayLoadSeatTargets` reads the first two again each time the outputs are built, and `DxgkpSessionSeatId` reads the third when a session registers. A session keeps its seat until it ends.
 
-Nothing in the system sets these values yet, and nothing serializes two sessions that start at the same time with `NextSessionSeatId`. Keyboards and mice are not divided among the seats yet.
+Nothing in the system sets these values yet, and nothing serializes two sessions that start at the same time with `NextSessionSeatId`.
 
 ## Who uses a source
 
@@ -32,3 +33,10 @@ Nothing in the system sets these values yet, and nothing serializes two sessions
 
 - A display change and a repaint go to the console and to every session that has a seat.
 - `dxgkrnl` holds the picture of the console's first display alone. On a repaint a session with the compositor marks the whole frame as damaged, and one without it redraws its desktop from its own thread.
+
+## Input
+
+- The console opens the input devices without a seat. A session of a seat opens the devices of its own seat. Any other session opens none, like a remote session.
+- A session takes its seat from the first display it registers with a `SeatId`, not from `NextSessionSeatId`. Input therefore follows the decision of `dxgkrnl`: a second session for a seat in use gets neither displays nor input.
+- `UserIsSessionInputDevice` reads the `SeatId` of a device just before the session opens it. A change applies when the device is connected again or the next session starts. The input threads ask, not the Plug and Play callbacks, which run under the lock the registry key of an interface needs.
+- The Raw Input device list shows the devices of the session's own seat. A session without a seat off the console sees them all.

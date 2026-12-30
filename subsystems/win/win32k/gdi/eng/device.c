@@ -1739,6 +1739,23 @@ EngpUseGraphicsDeviceInSession(
     return Error == ERROR_SUCCESS && ulReturn >= sizeof(SessionStatus) && SessionStatus.bSuccess;
 }
 
+/* The input devices of a seat go to the session that was given a display of the seat */
+static
+VOID
+EngpTakeInputSeat(
+    _In_ PGRAPHICS_DEVICE pGraphicsDevice)
+{
+    HKEY hKey;
+    ULONG SeatId = 0, cbValue = sizeof(SeatId);
+
+    hKey = EngpGetRegistryHandleFromDeviceMap(pGraphicsDevice);
+    if (hKey == NULL)
+        return;
+    if (NT_SUCCESS(RegQueryValue(hKey, L"SeatId", REG_DWORD, &SeatId, &cbValue)))
+        UserSetInputSeat(SeatId);
+    ZwClose(hKey);
+}
+
 PGRAPHICS_DEVICE
 NTAPI
 EngpRegisterGraphicsDevice(
@@ -1902,6 +1919,8 @@ EngpRegisterGraphicsDevice(
     EngReleaseSemaphore(ghsemGraphicsDeviceList);
 
     EngpRegisterGraphicsDeviceNotification(pGraphicsDevice);
+    if (DisplaySession != NULL && !gbConsoleSession)
+        EngpTakeInputSeat(pGraphicsDevice);
 
     /* HACK: already in graphic mode; display wallpaper on this new display */
     if (ScreenDeviceContext)

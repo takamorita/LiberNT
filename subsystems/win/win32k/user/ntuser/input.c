@@ -180,6 +180,64 @@ static PDRIVER_OBJECT gInputDriverObject;
 static PINPUT_DEVICE_STATE gInputDevices;
 static BOOL gKeyboardConnected;
 
+#define INPUT_SEAT_NONE MAXULONG
+
+/* The seat of the displays the session was given, and the seat whose devices it has open; the console is seat 0 */
+static volatile LONG gInputSeatId;
+static volatile LONG gOpenInputSeatId = (LONG)INPUT_SEAT_NONE;
+
+BOOLEAN
+NTAPI
+UserIsSessionInputDevice(
+    _In_ PCUNICODE_STRING Path)
+{
+    UCHAR Buffer[FIELD_OFFSET(KEY_VALUE_PARTIAL_INFORMATION, Data) + sizeof(ULONG)] = { 0 };
+    PKEY_VALUE_PARTIAL_INFORMATION Info = (PKEY_VALUE_PARTIAL_INFORMATION)Buffer;
+    UNICODE_STRING Name = RTL_CONSTANT_STRING(L"SeatId"), Link = *Path;
+    ULONG OpenSeat = (ULONG)ReadAcquire(&gOpenInputSeatId), SeatId = 0, Length;
+    HANDLE Key;
+    NTSTATUS Status;
+
+    PAGED_CODE();
+    ASSERT(Path->Buffer != NULL);
+    if (OpenSeat == INPUT_SEAT_NONE)
+        return TRUE;
+    if (NT_SUCCESS(IoOpenDeviceInterfaceRegistryKey(&Link, KEY_QUERY_VALUE, &Key)))
+    {
+        Status = ZwQueryValueKey(Key, &Name, KeyValuePartialInformation, Info, sizeof(Buffer), &Length);
+        if (NT_SUCCESS(Status) && Info->Type == REG_DWORD && Info->DataLength == sizeof(ULONG))
+            RtlCopyMemory(&SeatId, Info->Data, sizeof(SeatId));
+        ZwClose(Key);
+    }
+    return SeatId == OpenSeat;
+}
+
+/* Takes the devices of other seats out of a list of device interfaces */
+VOID
+NTAPI
+UserKeepSessionInputDevices(
+    _Inout_ PWSTR List)
+{
+    PWSTR Entry, Kept = List;
+    UNICODE_STRING Path;
+    SIZE_T Length;
+
+    PAGED_CODE();
+    for (Entry = List; *Entry; Entry += Length)
+    {
+        Length = wcslen(Entry) + 1;
+        if (Length > UNICODE_STRING_MAX_CHARS)
+            continue;
+        RtlInitUnicodeString(&Path, Entry);
+        if (!UserIsSessionInputDevice(&Path))
+            continue;
+        RtlMoveMemory(Kept, Entry, Length * sizeof(WCHAR));
+        Kept += Length;
+    }
+    ASSERT(Kept <= Entry);
+    *Kept = UNICODE_NULL;
+}
+
 static
 VOID
 InputDeviceLock(
@@ -777,7 +835,8 @@ InputDevicesAttachArrivals(
         ExReleaseFastMutex(&State->ArrivalLock);
         if (!Entry)
             break;
-        InputDeviceAttach(State, CONTAINING_RECORD(Entry, INPUT_ARRIVAL, ListEntry));
+        if (UserIsSessionInputDevice(&CONTAINING_RECORD(Entry, INPUT_ARRIVAL, ListEntry)->Path))
+            InputDeviceAttach(State, CONTAINING_RECORD(Entry, INPUT_ARRIVAL, ListEntry));
         ExFreePoolWithTag(CONTAINING_RECORD(Entry, INPUT_ARRIVAL, ListEntry), USERTAG_DEVICEINFO);
     }
 }
@@ -962,28 +1021,50 @@ typedef struct _CONSOLE_INPUT_CHANGE
 } CONSOLE_INPUT_CHANGE, *PCONSOLE_INPUT_CHANGE;
 
 static PCONSOLE_INPUT_CHANGE gConsoleInputChange;
-static BOOLEAN gbConsoleInputStarted;
 
 /* Only the raw input thread opens and closes the physical input devices */
 static
 VOID
 ConsoleInputApply(VOID)
 {
-    if (gbConsoleSession && !gbConsoleInputStarted)
-    {
-        HidInputStart();
-        TouchInputStart();
-        InputDevicesStart();
-        gbConsoleInputStarted = TRUE;
-    }
-    else if (!gbConsoleSession && gbConsoleInputStarted)
+    ULONG SeatId = (ULONG)ReadAcquire(&gInputSeatId), OpenSeat = (ULONG)ReadAcquire(&gOpenInputSeatId);
+
+    if (gbConsoleSession)
+        SeatId = 0;
+    else if (SeatId == 0)
+        SeatId = INPUT_SEAT_NONE;
+    if (SeatId != OpenSeat && OpenSeat != INPUT_SEAT_NONE)
     {
         InputDevicesStop();
         HidInputStop();
         TouchInputStop();
-        gbConsoleInputStarted = FALSE;
+    }
+    WriteRelease(&gOpenInputSeatId, (LONG)SeatId);
+    if (SeatId != OpenSeat && SeatId != INPUT_SEAT_NONE)
+    {
+        HidInputStart();
+        TouchInputStart();
+        InputDevicesStart();
     }
     KeSetEvent(&gConsoleInputChange->Done, IO_NO_INCREMENT, FALSE);
+}
+
+/* The session was given a display of a seat, whose input devices come with it */
+VOID
+NTAPI
+UserSetInputSeat(
+    _In_ ULONG SeatId)
+{
+    LONG Before;
+
+    ASSERT(SeatId != INPUT_SEAT_NONE);
+    ASSERT(gConsoleInputChange != NULL);
+    if (SeatId == 0)
+        return;
+    Before = InterlockedExchange(&gInputSeatId, (LONG)SeatId);
+    ASSERT(Before == 0 || Before == (LONG)SeatId);
+    if (Before != (LONG)SeatId)
+        KeSetEvent(&gConsoleInputChange->Request, IO_NO_INCREMENT, FALSE);
 }
 
 BOOLEAN
@@ -1229,7 +1310,7 @@ RawInputThreadMain(VOID)
     InputDevicesStop();
     HidInputStop();
     TouchInputStop();
-    gbConsoleInputStarted = FALSE;
+    WriteRelease(&gOpenInputSeatId, (LONG)INPUT_SEAT_NONE);
 
     TRACE("Raw Input Thread Exit!\n");
 }

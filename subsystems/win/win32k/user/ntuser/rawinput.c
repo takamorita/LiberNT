@@ -377,6 +377,12 @@ RawInputUpdateDevices(VOID)
         pszKeyboards = NULL;
     if (!NT_SUCCESS(IoGetDeviceInterfaces(&RawInputHidInterface, NULL, 0, &pszHid)))
         pszHid = NULL;
+    if (pszMice)
+        UserKeepSessionInputDevices(pszMice);
+    if (pszKeyboards)
+        UserKeepSessionInputDevices(pszKeyboards);
+    if (pszHid)
+        UserKeepSessionInputDevices(pszHid);
     if (pszHid)
         RawInputQueryHidArrivals(pszHid, &HidArrivals);
 
