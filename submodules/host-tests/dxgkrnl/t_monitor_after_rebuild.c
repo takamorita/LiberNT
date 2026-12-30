@@ -26,6 +26,7 @@ NTSTATUS DxgkBeginKmdTransactionWithin(PDXGKRNL_ADAPTER Tested, ULONG Millisecon
 BOOLEAN DxgkBeginKmdTransaction(PDXGKRNL_ADAPTER Tested) { Transactions++; return TRUE; }
 VOID DxgkEndKmdTransaction(PDXGKRNL_ADAPTER Tested) { Transactions--; }
 VOID DxgkDisplayLoadOutputOrders(PDXGKRNL_ADAPTER Tested) { }
+VOID DxgkDisplayLoadSeatTargets(PDXGKRNL_ADAPTER Tested) { }
 VOID DxgkDisplaySaveOutputOrders(PDXGKRNL_ADAPTER Tested) { }
 VOID DxgkpBeginSharedSurfaceMutationLocked(PDXGKRNL_ADAPTER Tested) { Tested->SharedSurfaceMutationDepth++; }
 VOID DxgkpEndSharedSurfaceMutationLocked(PDXGKRNL_ADAPTER Tested) { Tested->SharedSurfaceMutationDepth--; }

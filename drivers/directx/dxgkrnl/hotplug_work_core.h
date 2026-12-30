@@ -355,12 +355,25 @@ FORCEINLINE BOOLEAN DxgkHotPlugWorkCoreRegistersSourceDisplays(_In_ BOOLEAN Disp
     return !DisplayOnly || HostsDesktop;
 }
 
-/* A source given to a seat serves a session started off the console, any other source the console */
-FORCEINLINE BOOLEAN DxgkHotPlugWorkCoreSessionMayUseSource(_In_ ULONG SeatId, _In_ ULONG ConsoleId, _In_ ULONG SessionId)
+/* A source given to a seat serves the session of that seat, any other source the console */
+FORCEINLINE BOOLEAN DxgkHotPlugWorkCoreSessionMayUseSource(_In_ ULONG SeatId, _In_ ULONG SessionSeatId, _In_ ULONG ConsoleId, _In_ ULONG SessionId)
 {
     if (SeatId != 0)
-        return SessionId != 0 && ConsoleId != 0 && ConsoleId != SessionId;
+        return SessionId != 0 && SessionSeatId == SeatId && ConsoleId != 0 && ConsoleId != SessionId;
     return ConsoleId == 0 || ConsoleId == SessionId;
+}
+
+/* The source of the seat that Target belongs to, or MAXULONG */
+FORCEINLINE ULONG DxgkHotPlugWorkCoreSeatSource(_In_reads_(32) const ULONG *SeatTargets, _In_ ULONG SeatSources, _In_ ULONG Target)
+{
+    ULONG Source;
+
+    for (Source = 0; Source < 32 && (SeatSources >> Source) != 0; Source++)
+    {
+        if ((SeatSources & (1UL << Source)) != 0 && SeatTargets[Source] == Target)
+            return Source;
+    }
+    return MAXULONG;
 }
 
 /* GDI drawing goes straight to the miniport where no primary of the source's own stands between them */

@@ -149,7 +149,7 @@ OpenIn(PDXGKP_DISPLAY_BRIDGE Bridge, ULONG Session)
 
     Callbacks.PhysDisp = &Processes[Session];
     Callbacks.Callout = Win32kCallout;
-    HOST_CHECK(DxgkpBindWin32kSession(Bridge, &Processes[Session], &Callbacks) == STATUS_SUCCESS);
+    HOST_CHECK(DxgkpBindWin32kSession(Bridge, &Processes[Session], &Callbacks, 0) == STATUS_SUCCESS);
 }
 
 /* The end of a start in which the adapter registered displays */

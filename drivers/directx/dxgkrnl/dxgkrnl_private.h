@@ -1359,6 +1359,9 @@ struct _DXGKRNL_ADAPTER
     ULONG                       LoneOutputTarget;
     ULONG                       LoneOutputSource;
     BOOLEAN                     FirstPathKeepsSource;
+    /* The outputs of the sources that the settings give to a seat with an output of its own, as of a rebuild */
+    ULONG                       SeatTargets[DXGKRNL_MAX_SOURCE_PRIMARIES];
+    ULONG                       SeatSourceMask;
     /* The connection that each source showed or would show as of a rebuild, 0 without one, and the sources that were off */
     ULONG64                     SourceConnectSequences[DXGKRNL_MAX_SOURCE_PRIMARIES];
     ULONG                       OffDesktopRebuiltMask;
@@ -4786,7 +4789,12 @@ DxgkDisplayNotifyDisplaysAdded(
     _In_ PDXGKRNL_ADAPTER DesktopAdapter);
 
 VOID
-DxgkDisplayNotifyWin32kSessions(VOID);
+DxgkDisplayNotifyWin32kSessions(
+    _In_ BOOLEAN SeatsOnly);
+
+VOID
+DxgkDisplayLoadSeatTargets(
+    _Inout_ PDXGKRNL_ADAPTER Adapter);
 
 VOID
 DxgkDisplayLoadOutputOrders(

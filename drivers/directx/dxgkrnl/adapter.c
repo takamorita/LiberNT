@@ -843,8 +843,7 @@ DxgkNotifyDesktopDisplaysAdded(VOID)
         Delivered = DxgkDisplayNotifyDisplaysAdded(Owner);
         ObDereferenceObject(OwnerDeviceObject);
     }
-    if (!Delivered)
-        DxgkDisplayNotifyWin32kSessions();
+    DxgkDisplayNotifyWin32kSessions(Delivered);
 }
 
 static VOID

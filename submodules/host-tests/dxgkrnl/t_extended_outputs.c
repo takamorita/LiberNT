@@ -1163,6 +1163,8 @@ static WCHAR AdapterKey[] = L"\\Registry\\Machine\\Adapter";
 static BOOLEAN HasRegistry;
 static ULONG OpenKeys;
 static ACCESS_MASK KeyAccess;
+static struct { ULONG Id, Target; } Seat[SOURCES];
+static BOOLEAN DisplayOnly;
 
 static VOID
 CheckValueName(PUNICODE_STRING Name)
@@ -1195,11 +1197,49 @@ ZwCreateKey(PHANDLE Key, ACCESS_MASK Access, POBJECT_ATTRIBUTES Attributes, ULON
 
 NTSTATUS NTAPI ZwClose(HANDLE Key) { OpenKeys--; return STATUS_SUCCESS; }
 
+/* The settings of a source, whose number is the last character */
+NTSTATUS NTAPI
+ZwOpenKey(PHANDLE Key, ACCESS_MASK Access, POBJECT_ATTRIBUTES Attributes)
+{
+    PUNICODE_STRING Name = Attributes->ObjectName;
+    ULONG Source = Name->Buffer[Name->Length / sizeof(WCHAR) - 1] - L'0';
+    UNICODE_STRING Expected;
+
+    RtlInitUnicodeString(&Expected, L"\\Registry\\Machine\\Adapter\\Display\\0000");
+    HOST_CHECK(Name->Length == Expected.Length && RtlEqualMemory(Name->Buffer, Expected.Buffer, Expected.Length - sizeof(WCHAR)));
+    HOST_CHECK(Source < SOURCES);
+    if (Seat[Source].Id == 0)
+        return STATUS_OBJECT_NAME_NOT_FOUND;
+    OpenKeys++;
+    *Key = &Seat[Source];
+    return STATUS_SUCCESS;
+}
+
+static NTSTATUS
+QuerySeat(PULONG Values, PUNICODE_STRING Name, PKEY_VALUE_PARTIAL_INFORMATION Info, ULONG Length, PULONG Needed)
+{
+    UNICODE_STRING Target;
+    ULONG Value;
+
+    RtlInitUnicodeString(&Target, L"SeatTargetId");
+    Value = Values[Name->Length == Target.Length && RtlEqualMemory(Name->Buffer, Target.Buffer, Target.Length)];
+    *Needed = FIELD_OFFSET(KEY_VALUE_PARTIAL_INFORMATION, Data) + sizeof(ULONG);
+    HOST_CHECK(Length >= *Needed);
+    if (Value == 0)
+        return STATUS_OBJECT_NAME_NOT_FOUND;
+    Info->Type = REG_DWORD;
+    Info->DataLength = sizeof(ULONG);
+    RtlCopyMemory(Info->Data, &Value, sizeof(ULONG));
+    return STATUS_SUCCESS;
+}
+
 NTSTATUS NTAPI
 ZwQueryValueKey(HANDLE Key, PUNICODE_STRING Name, KEY_VALUE_INFORMATION_CLASS Class, PVOID Information, ULONG Length, PULONG Needed)
 {
     PKEY_VALUE_PARTIAL_INFORMATION Info = Information;
 
+    if ((ULONG_PTR)Key - (ULONG_PTR)Seat < sizeof(Seat))
+        return QuerySeat(Key, Name, Info, Length, Needed);
     HOST_CHECK(Class == KeyValuePartialInformation && (KeyAccess & KEY_QUERY_VALUE));
     CheckValueName(Name);
     if (Registry.FailRead)
@@ -1247,6 +1287,31 @@ DriverTakesTimings(IN_CONST_HANDLE Context, IN_OUT_PDXGKARG_SETTIMINGSFROMVIDPN 
     return STATUS_SUCCESS;
 }
 
+static NTSTATUS APIENTRY
+DriverCommits(IN_CONST_HANDLE Context, IN_CONST_PDXGKARG_COMMITVIDPN_CONST Args)
+{
+    TimingCalls++;
+    return STATUS_SUCCESS;
+}
+
+/* A display-only driver leaves the modes to the system */
+static VOID
+MakeDisplayOnly(PDXGKP_VIDPN v)
+{
+    ULONG i;
+
+    RtlZeroMemory(&Miniport.InitData, sizeof(Miniport.InitData));
+    Miniport.IsDisplayOnlyDriver = Miniport.UseDodLayout = TRUE;
+    Miniport.InitDataSize = sizeof(KMDDOD_INITIALIZATION_DATA);
+    Miniport.InitData.dod.DxgkDdiEnumVidPnCofuncModality = DriverEnumerate;
+    Miniport.InitData.dod.DxgkDdiIsSupportedVidPn = DriverSupports;
+    Miniport.InitData.dod.DxgkDdiCommitVidPn = DriverCommits;
+    Adapter.PostDisplayWidth = 800;
+    Adapter.PostDisplayHeight = 600;
+    for (i = 0; i < Outputs; i++)
+        ListTimings(v->TargetModeSets[i], MonitorSize[i]);
+}
+
 static VOID
 Rebuild(VOID)
 {
@@ -1279,6 +1344,8 @@ StartCard(ULONG First, BOOLEAN Both, LONG OffDesktop)
     if (HasRegistry)
         RtlInitUnicodeString(&Adapter.DeviceRegistryPath, AdapterKey);
     Adapter.VidPn = NewVidPn(0, NULL, TRUE, FALSE);
+    if (DisplayOnly)
+        MakeDisplayOnly(Adapter.VidPn);
     RtlZeroMemory(Child, sizeof(Child));
     for (i = 0; i < Outputs; i++)
     {
@@ -1644,6 +1711,190 @@ KeepSignal(VOID)
         HOST_CHECK(OutputOf(0) == Shown && OutputOf(1) == MAXULONG && !Adapter.FirstPathKeepsSource);
         StopOutputs("a monitor keeps its signal");
     }
+}
+
+static VOID
+PinSize(ULONG Source, ULONG Output, D3DKMDT_2DREGION Size)
+{
+    PDXGKP_VIDPN v = Adapter.VidPn;
+    PDXGKP_VIDPN_SOURCE_MODESET Sources = v->SourceModeSets[Source];
+    PDXGKP_VIDPN_TARGET_MODESET Targets = v->TargetModeSets[Output];
+    SIZE_T i;
+
+    for (i = 0; i < Sources->NumModes; i++)
+    {
+        if (Sources->Modes[i].Format.Graphics.PrimSurfSize.cx == Size.cx && Sources->Modes[i].Format.Graphics.PixelFormat == D3DDDIFMT_A8R8G8B8)
+            Sources->PinnedModeId = Sources->Modes[i].Id;
+    }
+    for (i = 0; i < Targets->NumModes; i++)
+    {
+        if (Targets->Modes[i].VideoSignalInfo.ActiveSize.cx == Size.cx)
+            Targets->PinnedModeId = Targets->Modes[i].Id;
+    }
+    HOST_CHECK(PinnedSource(v, Source)->Format.Graphics.PrimSurfSize.cx == Size.cx);
+    HOST_CHECK(PinnedTarget(v, Output)->VideoSignalInfo.ActiveSize.cx == Size.cx);
+}
+
+static VOID
+CheckSeats(PCSTR Case, ULONG Connected, ULONG First, ULONG Second)
+{
+    PDXGKP_VIDPN v = Adapter.VidPn;
+    ULONG Console = 7 & ~(1UL << First) & ~(1UL << Second), i, Shown = 0;
+    BOOLEAN AfterSeat = FALSE;
+
+    HOST_CHECK_MSG(OutputOf(1) == ((Connected & (1UL << First)) ? First : MAXULONG), "%s, display-only %u, outputs %u: the first seat is on output %d",
+                   Case, DisplayOnly, Connected, OutputOf(1));
+    HOST_CHECK_MSG(OutputOf(2) == ((Connected & (1UL << Second)) ? Second : MAXULONG), "%s, display-only %u, outputs %u: the second seat is on output %d",
+                   Case, DisplayOnly, Connected, OutputOf(2));
+    HOST_CHECK_MSG(OutputOf(0) == ((Connected & Console) ? Console >> 1 : MAXULONG), "%s, display-only %u, outputs %u: the console is on output %d",
+                   Case, DisplayOnly, Connected, OutputOf(0));
+    for (i = 0; i < v->NumPaths; i++)
+    {
+        BOOLEAN OfSeat = v->Paths[i].VidPnSourceId == 1 || v->Paths[i].VidPnSourceId == 2;
+
+        Shown |= 1UL << (v->Paths[i].VidPnTargetId - TARGET_BASE);
+        HOST_CHECK_MSG(OfSeat || !AfterSeat, "%s: the desktop comes after a seat", Case);
+        HOST_CHECK(v->Paths[i].ImportanceOrdinal == (D3DKMDT_VIDPN_PRESENT_PATH_IMPORTANCE)(i + 1));
+        AfterSeat |= OfSeat;
+    }
+    HOST_CHECK_MSG(Shown == Connected, "%s, display-only %u: outputs %u are driven, not %u", Case, DisplayOnly, Shown, Connected);
+}
+
+/* With the displays of the seats alone, the desktop of the console has the one mode it had, and setting that touches no seat */
+static VOID
+CheckConsoleModes(ULONG Width, ULONG Height)
+{
+    VIDEO_MODE_INFORMATION Modes[8];
+    D3DKMT_CURRENTDISPLAYMODE Current;
+    PDXGKP_VIDPN Before = Adapter.VidPn;
+    ULONG Count = 0;
+
+    HOST_CHECK(DxgkVidPnQueryVideoModes(&Adapter, D3DDDI_ID_ALL, Modes, RTL_NUMBER_OF(Modes), &Count, FALSE) == STATUS_SUCCESS);
+    HOST_CHECK_MSG(Count == 1 && Modes[0].VisScreenWidth == Width && Modes[0].VisScreenHeight == Height,
+                   "display-only %u: the console lists %u modes, the first %ux%u and not %ux%u", DisplayOnly, Count,
+                   Count ? Modes[0].VisScreenWidth : 0, Count ? Modes[0].VisScreenHeight : 0, Width, Height);
+    HOST_CHECK(DxgkVidPnQueryVideoModes(&Adapter, D3DDDI_ID_ALL, Modes, RTL_NUMBER_OF(Modes), &Count, TRUE) == STATUS_SUCCESS);
+    HOST_CHECK_MSG(Count == 1 && Modes[0].VisScreenWidth == Width && Modes[0].VisScreenHeight == Height,
+                   "display-only %u: the console is in the mode of a seat, %ux%u", DisplayOnly,
+                   Count ? Modes[0].VisScreenWidth : 0, Count ? Modes[0].VisScreenHeight : 0);
+    HOST_CHECK(Count == 1 && DxgkVidPnSetVideoMode(&Adapter, D3DDDI_ID_ALL, Modes[0].ModeIndex) == STATUS_SUCCESS);
+    RtlZeroMemory(&Current, sizeof(Current));
+    HOST_CHECK(DxgkVidPnQueryCurrentDisplayMode(&Adapter, &Current) == STATUS_SUCCESS);
+    HOST_CHECK(Current.DisplayMode.Width == Width && Current.DisplayMode.Height == Height);
+    HOST_CHECK_MSG(Adapter.VidPn == Before, "display-only %u: the console set the mode of a seat", DisplayOnly);
+}
+
+/* A seat changes its own mode while the console has no display; the first path is that of a seat then */
+static VOID
+SetSeatMode(ULONG Source, D3DKMDT_2DREGION Size, ULONG Other)
+{
+    VIDEO_MODE_INFORMATION Modes[8];
+    ULONG Width = Adapter.CommittedWidth, Height = Adapter.CommittedHeight, Count = 0, i;
+    LONG OtherWidth = OutputOf(Other) == MAXULONG ? 0 : (LONG)PinnedSource(Adapter.VidPn, Other)->Format.Graphics.PrimSurfSize.cx;
+    NTSTATUS Status = STATUS_NOT_FOUND;
+
+    HOST_CHECK(DxgkVidPnQueryVideoModes(&Adapter, Source, Modes, RTL_NUMBER_OF(Modes), &Count, FALSE) == STATUS_SUCCESS);
+    for (i = 0; i < Count && Modes[i].VisScreenWidth != Size.cx; i++);
+    if (i < Count)
+        Status = DxgkVidPnSetVideoMode(&Adapter, Source, Modes[i].ModeIndex);
+    HOST_CHECK_MSG(Status == STATUS_SUCCESS, "display-only %u: the seat on source %u is not set to %ux%u, 0x%08x", DisplayOnly, Source, Size.cx, Size.cy, (ULONG)Status);
+    HOST_CHECK_MSG(PinnedSource(Adapter.VidPn, Source)->Format.Graphics.PrimSurfSize.cx == Size.cx, "display-only %u: source %u is %u wide", DisplayOnly,
+                   Source, PinnedSource(Adapter.VidPn, Source)->Format.Graphics.PrimSurfSize.cx);
+    HOST_CHECK_MSG(Adapter.CommittedWidth == Width && Adapter.CommittedHeight == Height, "display-only %u: a seat resized the desktop of the console to %ux%u",
+                   DisplayOnly, Adapter.CommittedWidth, Adapter.CommittedHeight);
+    HOST_CHECK(OtherWidth == 0 || (LONG)PinnedSource(Adapter.VidPn, Other)->Format.Graphics.PrimSurfSize.cx == OtherWidth);
+}
+
+/* Each seat keeps its output and its mode whatever monitors the others have, from the start on */
+static VOID
+KeepSeatOutputs(VOID)
+{
+    static const D3DKMDT_2DREGION Small = { 640, 480 };
+    static const ULONG Assigned[][2] = { { 1, 2 }, { 2, 1 }, { 0, 1 } };
+    ULONG Case, Connected, i, Width, Height, Console;
+
+    Kind = AnySource;
+    Outputs = CARD_OUTPUTS;
+    HasRegistry = TRUE;
+    for (Case = 0; Case < 2 * RTL_NUMBER_OF(Assigned); Case++)
+    {
+        const ULONG *Output = Assigned[Case / 2];
+
+        DisplayOnly = Case & 1;
+        Seat[1].Id = 2;
+        Seat[1].Target = TARGET_BASE + Output[0];
+        Seat[2].Id = 3;
+        Seat[2].Target = TARGET_BASE + Output[1];
+        Console = 3 - Output[0] - Output[1];
+        for (Connected = 1; Connected < 8; Connected++)
+        {
+            RtlZeroMemory(&Registry, sizeof(Registry));
+            for (i = 0; !(Connected & (1UL << i)); i++);
+            StartCard(i, FALSE, 0);
+            for (i++; i < Outputs; i++)
+            {
+                if (Connected & (1UL << i))
+                    Connect(i, TRUE);
+            }
+            Rebuild();
+            CheckSeats("started", Connected, Output[0], Output[1]);
+            StopCard("seats started");
+        }
+
+        RtlZeroMemory(&Registry, sizeof(Registry));
+        StartCard(0, FALSE, 0);
+        Connect(1, TRUE);
+        Connect(2, TRUE);
+        Rebuild();
+        CheckSeats("all connected", 7, Output[0], Output[1]);
+        PinSize(1, Output[0], Small);
+        Width = Adapter.CommittedWidth;
+        Height = Adapter.CommittedHeight;
+        HOST_CHECK(DisplayOnly ? Width == Adapter.PostDisplayWidth : Width == MonitorSize[Console].cx);
+        for (i = 0; i < 2; i++)
+        {
+            Connect(Console, FALSE);
+            Rebuild();
+            CheckSeats("the console lost its monitor", 7 & ~(1UL << Console), Output[0], Output[1]);
+            HOST_CHECK_MSG(PinnedSource(Adapter.VidPn, 1)->Format.Graphics.PrimSurfSize.cx == Small.cx, "display-only %u: the seat has another mode, %u wide",
+                           DisplayOnly, PinnedSource(Adapter.VidPn, 1)->Format.Graphics.PrimSurfSize.cx);
+            HOST_CHECK_MSG(Adapter.CommittedWidth == Width && Adapter.CommittedHeight == Height, "display-only %u: the desktop of the console is %ux%u and was %ux%u",
+                           DisplayOnly, Adapter.CommittedWidth, Adapter.CommittedHeight, Width, Height);
+            SetSeatMode(1, MonitorSize[Output[0]], 2);
+            CheckConsoleModes(Width, Height);
+            SetSeatMode(1, Small, 2);
+            CheckConsoleModes(Width, Height);
+            Connect(Output[1], FALSE);
+            Rebuild();
+            CheckSeats("one seat is left", 1UL << Output[0], Output[0], Output[1]);
+            CheckConsoleModes(Width, Height);
+            Connect(Console, TRUE);
+            Rebuild();
+            CheckSeats("the console is back", 7 & ~(1UL << Output[1]), Output[0], Output[1]);
+            HOST_CHECK(Adapter.CommittedWidth == Width && Adapter.CommittedHeight == Height);
+            Connect(Output[1], TRUE);
+            Rebuild();
+            CheckSeats("the other seat is back", 7, Output[0], Output[1]);
+            HOST_CHECK(PinnedSource(Adapter.VidPn, 1)->Format.Graphics.PrimSurfSize.cx == Small.cx);
+        }
+        StopCard("seats keep their outputs");
+
+        /* With no source left, a further output of the console shows its picture and not that of a seat */
+        Seat[2].Target = Seat[3].Target = TARGET_BASE + 9;
+        Seat[3].Id = 4;
+        RtlZeroMemory(&Registry, sizeof(Registry));
+        StartCard(Output[0], FALSE, 0);
+        Connect(Output[1], TRUE);
+        Connect(Console, TRUE);
+        Rebuild();
+        HOST_CHECK_MSG(OutputOf(1) == Output[0] && OutputOf(2) == MAXULONG && OutputOf(3) == MAXULONG && ((PDXGKP_VIDPN)Adapter.VidPn)->NumPaths == 3,
+                       "display-only %u: the seats are on outputs %d, %d and %d", DisplayOnly, OutputOf(1), OutputOf(2), OutputOf(3));
+        StopCard("more outputs than sources");
+        RtlZeroMemory(Seat, sizeof(Seat));
+    }
+    DisplayOnly = FALSE;
+    HasRegistry = FALSE;
+    Outputs = OUTPUTS;
 }
 
 /* A monitor that goes is announced whatever the other sources show, or its display stays on the desktop */
@@ -2535,6 +2786,7 @@ main(void)
     ThreeOutputs();
     KeepOutputsInUse();
     KeepSignal();
+    KeepSeatOutputs();
     AnnounceLostOutput();
     RebuildWhileRemoved();
     OutputOrderRules();
