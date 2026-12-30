@@ -541,6 +541,29 @@ static VOID Finish(BOOLEAN OnScreen)
 
 static VOID ToSmallerMode(VOID) { Commit(6, 4); }
 
+/* The desktop moves to the other source while a flip waits: no v-sync comes for it, and its device goes on */
+static VOID FlipIsOvertaken(ULONG Source, ULONG Width)
+{
+    ULONG Before = Addresses, Mine = Shown;
+
+    FlipStatus = STATUS_PENDING;
+    RunOther(Flip);
+    HOST_CHECK_MSG(Addresses - Before == 1 && OtherRuns, "%s: the flip ends with 0x%08X", Case, FlipStatus);
+    Shown = Source;
+    Commit(Width, 4);
+    Shown = Mine;
+    if (OtherRuns)
+        ResumeOther();
+    HOST_CHECK_MSG(!OtherRuns && FlipStatus == STATUS_GRAPHICS_PRESENT_OCCLUDED, "%s: the overtaken flip %s 0x%08X", Case,
+                   OtherRuns ? "still waits," : "ends with", FlipStatus);
+    HOST_CHECK_MSG(Device.ExecutionState == D3DKMT_DEVICEEXECUTION_ACTIVE, "%s: the device is lost", Case);
+    if (OtherRuns)
+    {
+        HostSetInterruptTime(KeQueryInterruptTime() + DXGK_MMIO_FLIP_TIMEOUT_100NS);
+        ResumeOther();
+    }
+}
+
 static RXGK_FLIP_REQUEST Request;
 static DXGKVMM_RESOURCE Resource, Second, Third;
 static KEVENT Wake, Released, Alternate, Spare;
@@ -1600,6 +1623,29 @@ int main(void)
     FlipIsRefused();
     HOST_CHECK_MSG(Pins == 2, "%s: %d buffers are pinned, expected the shown and the lost one", Case, Pins);
     Release();
+    Claim(8, 4);
+    FlipIs(TRUE);
+    HOST_CHECK_MSG(Pins == 1, "%s: %d buffers are pinned once a flip is shown", Case, Pins);
+    Finish(TRUE);
+
+    Start("a flip overtaken by another mode");
+    Commit(8, 4);
+    Claim(8, 4);
+    FlipIs(TRUE);
+    FlipIsOvertaken(Shown, 6);
+    Release();
+    Claim(6, 4);
+    FlipIs(TRUE);
+    HOST_CHECK_MSG(Pins == 1, "%s: %d buffers are pinned once a flip is shown", Case, Pins);
+    Finish(TRUE);
+
+    Start("a flip whose source loses its output");
+    Commit(8, 4);
+    Claim(8, 4);
+    FlipIs(TRUE);
+    FlipIsOvertaken(!Shown, 8);
+    Release();
+    Commit(8, 4);
     Claim(8, 4);
     FlipIs(TRUE);
     HOST_CHECK_MSG(Pins == 1, "%s: %d buffers are pinned once a flip is shown", Case, Pins);
