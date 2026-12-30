@@ -271,7 +271,8 @@ RestartDesktopCompositor(
 {
     PCOMPOSITOR_START Start;
 
-    if (Session->UserToken == NULL && !Session->LiveSystem)
+    /* GDI draws only the first display of an adapter, so a session off the console needs the compositor to show its sign-in */
+    if (Session->UserToken == NULL && !Session->LiveSystem && NtCurrentPeb()->SessionId == WTSGetActiveConsoleSessionId())
         return;
     DesktopCompositorStarted(Session);
     if (Session->DwmStart != NULL)
