@@ -4892,7 +4892,7 @@ UserLeaveRemovedDisplays(VOID)
     }
 }
 
-/* The disconnected display holds the desktop of the console only until another display can */
+/* The disconnected display holds the desktop of the console or of a seat only until another display can */
 static VOID
 UserLeaveDisconnectedDisplay(VOID)
 {
@@ -4901,7 +4901,7 @@ UserLeaveDisconnectedDisplay(VOID)
     BOOL bMoved = FALSE;
     ULONG i;
 
-    if (gpmdev == NULL || !gbConsoleSession)
+    if (gpmdev == NULL || (!gbConsoleSession && !UserHasInputSeat()))
         return;
     for (i = 0; ppdev == NULL && i < gpmdev->cDev; i++)
     {

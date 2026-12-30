@@ -30,6 +30,8 @@ static BOOL Saved[DISPLAY_COUNT];
 PPDEVOBJ gppdevDetached;
 BOOLEAN gbConsoleSession = TRUE;
 
+BOOLEAN NTAPI UserHasInputSeat(VOID) { return FALSE; }
+
 /* The names of the devices decide, as in the driver */
 NTSTATUS NTAPI D3dkmtQueryDisplayDeviceSource(PCWSTR DeviceName, LUID *AdapterLuid, ULONG *VidPnSourceId)
 {
