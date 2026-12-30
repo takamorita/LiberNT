@@ -16139,6 +16139,7 @@ DxgkAdapterStart(
     Adapter->ApertureSegmentCommitLimit = 0;
     Adapter->FlipCaps.Value = 0;
     RtlZeroMemory((PVOID)Adapter->VsyncScanoutSequence, sizeof(Adapter->VsyncScanoutSequence));
+    InterlockedExchange(&Adapter->ScanoutDarkSources, 0);
     RtlZeroMemory(Adapter->VsyncSamples, sizeof(Adapter->VsyncSamples));
 
     /*
