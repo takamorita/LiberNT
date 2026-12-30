@@ -2357,9 +2357,12 @@ DxgkpTdrWorker(
      * shared-surface generation. */
     {
         NTSTATUS RecommitStatus;
+        KIRQL OldIrql;
 
         /* The reset took every link down, so failures from before it say nothing about training them now */
-        InterlockedExchange(&Adapter->LinkRetrainAttempts, 0);
+        KeAcquireSpinLock(&Adapter->ChildListLock, &OldIrql);
+        RtlZeroMemory(Adapter->LinkFailures, sizeof(Adapter->LinkFailures));
+        KeReleaseSpinLock(&Adapter->ChildListLock, OldIrql);
         RecommitStatus = DxgkDisplayCommitVidPn(Adapter);
         if (NT_SUCCESS(RecommitStatus) &&
             Adapter->SharedPrimaryAllocationHandle != NULL)
@@ -16492,9 +16495,12 @@ DxgkAdapterStart(
     if (DxgkAdapterStartRoleRequiresDisplayPipeline(Role))
     {
         D3DKMDT_HVIDPN hVidPn = NULL;
+        KIRQL LinkOldIrql;
 
         StepStart100ns = DxgkpTraceNow100ns();
-        InterlockedExchange(&Adapter->LinkRetrainAttempts, 0);
+        KeAcquireSpinLock(&Adapter->ChildListLock, &LinkOldIrql);
+        RtlZeroMemory(Adapter->LinkFailures, sizeof(Adapter->LinkFailures));
+        KeReleaseSpinLock(&Adapter->ChildListLock, LinkOldIrql);
         InterlockedExchange(&Adapter->LinkRetrainPending, 0);
         InterlockedExchange(&Adapter->LinkConfiguringSources, 0);
         Adapter->ReportedColorimetryValid = FALSE;

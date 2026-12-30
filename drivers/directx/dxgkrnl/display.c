@@ -3397,7 +3397,7 @@ DxgkDisplayMarkLinksLost(
         Adapter->CommittedLinkFailed[i] = TRUE;
 }
 
-/* Consecutive link-training failures re-tried before giving up. */
+/* Consecutive link-training failures of one output re-tried before giving up. */
 #define DXGKP_MAX_LINK_RETRAIN_ATTEMPTS 3
 
 /*
@@ -3418,17 +3418,36 @@ DxgkpRequestLinkRetrain(
     _In_ PDXGKRNL_ADAPTER Adapter,
     _In_ D3DDDI_VIDEO_PRESENT_TARGET_ID TargetId)
 {
-    LONG Attempt = InterlockedIncrement(&Adapter->LinkRetrainAttempts);
+    ULONG Attempt;
+    KIRQL OldIrql;
 
+    /* The rebuild that leaves this output out is on its way */
+    if (DxgkVidPnGiveUpLink(Adapter, TargetId, TRUE))
+        return;
+
+    KeAcquireSpinLock(&Adapter->ChildListLock, &OldIrql);
+    Attempt = DxgkHotPlugWorkCoreCountLinkFailureLocked(Adapter->LinkFailures, RTL_NUMBER_OF(Adapter->LinkFailures), TargetId);
+    KeReleaseSpinLock(&Adapter->ChildListLock, OldIrql);
     if (Attempt > DXGKP_MAX_LINK_RETRAIN_ATTEMPTS)
     {
-        DXGKRNL_ERR("Link training on target %u failed %ld times in a row; "
+        if (DxgkVidPnGiveUpLink(Adapter, TargetId, FALSE))
+        {
+            DXGKRNL_WARN("Link training on target %u failed %lu times in a row; "
+                         "moving to another connected output\n", TargetId, Attempt);
+            KeAcquireSpinLock(&Adapter->ChildListLock, &OldIrql);
+            DxgkHotPlugWorkCoreClearLinkFailuresLocked(Adapter->LinkFailures, RTL_NUMBER_OF(Adapter->LinkFailures), TargetId);
+            KeReleaseSpinLock(&Adapter->ChildListLock, OldIrql);
+            if (!NT_SUCCESS(DxgkVidPnQueueHotPlugRebuild(Adapter)))
+                InterlockedExchange(&Adapter->LinkRetrainPending, 1);
+            return;
+        }
+        DXGKRNL_ERR("Link training on target %u failed %lu times in a row; "
                     "not retrying\n", TargetId, Attempt);
         return;
     }
 
     DXGKRNL_WARN("Link training on target %u failed; re-enumerating timings "
-                 "and retrying (attempt %ld of %u)\n",
+                 "and retrying (attempt %lu of %u)\n",
                  TargetId, Attempt, DXGKP_MAX_LINK_RETRAIN_ATTEMPTS);
     InterlockedExchange(&Adapter->ConnectorChangePending, 1);
     if (!NT_SUCCESS(DxgkVidPnQueueHotPlugRebuild(Adapter)))
@@ -4602,6 +4621,10 @@ DxgkpDisplayCommitVidPnCandidateWithTarget(
             {
                 if (TimingPaths[i].TargetState.ConnectionStatus != LinkConfigurationFailed)
                     continue;
+                /* The miniport may have left the other outputs of this call dark too, and does not light them for
+                 * a modification that changes nothing: time all of them as new ones */
+                if (!AnyLinkFailed)
+                    DxgkDisplayMarkLinksLost(Adapter);
                 AnyLinkFailed = TRUE;
                 DxgkpRequestLinkRetrain(Adapter, TimingPaths[i].VidPnTargetId);
                 /* A timing the caller asked for by name cannot be delivered,
@@ -4616,9 +4639,20 @@ DxgkpDisplayCommitVidPnCandidateWithTarget(
                     goto Cleanup;
                 }
             }
-            /* Every link came up; a later failure starts a fresh count. */
+            /* Every link came up; a later failure of one starts a fresh count.  An output that is not in this
+             * topology keeps its count: this can be the rollback after it failed. */
             if (!TopologyEmpty && !AnyLinkFailed)
-                InterlockedExchange(&Adapter->LinkRetrainAttempts, 0);
+            {
+                KIRQL OldIrql;
+
+                KeAcquireSpinLock(&Adapter->ChildListLock, &OldIrql);
+                for (i = 0; i < VidPn->NumPaths; i++)
+                {
+                    DxgkHotPlugWorkCoreClearLinkFailuresLocked(Adapter->LinkFailures, RTL_NUMBER_OF(Adapter->LinkFailures),
+                                                               VidPn->Paths[i].VidPnTargetId);
+                }
+                KeReleaseSpinLock(&Adapter->ChildListLock, OldIrql);
+            }
         }
     }
     else if (!ForceDodPresentOnlyPath &&

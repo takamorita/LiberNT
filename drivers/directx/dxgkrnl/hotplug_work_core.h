@@ -92,6 +92,58 @@ FORCEINLINE BOOLEAN DxgkHotPlugWorkCorePrefersOutput(
     return CandidateSequence > CurrentSequence;
 }
 
+/* A link that was given up stays so until the output is connected anew */
+FORCEINLINE BOOLEAN DxgkHotPlugWorkCoreLinkGivenUp(_In_ ULONG64 GivenUpSequence, _In_ ULONG64 ConnectSequence)
+{
+    return GivenUpSequence == ConnectSequence + 1;
+}
+
+/* Consecutive link failures of one output; an entry without failures is free */
+typedef struct _DXGK_HOTPLUG_LINK_FAILURES
+{
+    ULONG TargetId;
+    ULONG Count;
+} DXGK_HOTPLUG_LINK_FAILURES;
+
+FORCEINLINE VOID DxgkHotPlugWorkCoreClearLinkFailuresLocked(
+    _Inout_updates_(Capacity) DXGK_HOTPLUG_LINK_FAILURES *Failures, _In_ ULONG Capacity, _In_ ULONG TargetId)
+{
+    ULONG Index;
+
+    for (Index = 0; Index < Capacity; Index++)
+    {
+        if (Failures[Index].TargetId == TargetId)
+            Failures[Index].Count = 0;
+    }
+}
+
+/* Counts one more failure of an output.  One that no entry is left for counts as failing for good. */
+FORCEINLINE ULONG DxgkHotPlugWorkCoreCountLinkFailureLocked(
+    _Inout_updates_(Capacity) DXGK_HOTPLUG_LINK_FAILURES *Failures, _In_ ULONG Capacity, _In_ ULONG TargetId)
+{
+    ULONG Index, Free = Capacity;
+
+    for (Index = 0; Index < Capacity; Index++)
+    {
+        if (Failures[Index].Count == 0)
+        {
+            if (Free == Capacity)
+                Free = Index;
+        }
+        else if (Failures[Index].TargetId == TargetId)
+        {
+            if (Failures[Index].Count != MAXULONG)
+                Failures[Index].Count++;
+            return Failures[Index].Count;
+        }
+    }
+    if (Free == Capacity)
+        return MAXULONG;
+    Failures[Free].TargetId = TargetId;
+    Failures[Free].Count = 1;
+    return 1;
+}
+
 /* Path importance ordinals are unique within a topology (D3DKMDT_VIDPN_PRESENT_PATH_IMPORTANCE): 1 is primary */
 FORCEINLINE ULONG DxgkHotPlugWorkCorePathImportance(_In_ SIZE_T PathIndex)
 {

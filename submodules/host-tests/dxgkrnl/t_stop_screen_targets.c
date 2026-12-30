@@ -370,7 +370,7 @@ VOID DxgkDisplayMarkLinksLost(PDXGKRNL_ADAPTER Target)
 NTSTATUS DxgkDisplayCommitVidPn(PDXGKRNL_ADAPTER Target)
 {
     HOST_CHECK_MSG(LostLinks == 1, "the mode is set again with the links taken for up");
-    HOST_CHECK_MSG(Target->LinkRetrainAttempts == 0, "%d failures from before the reset still count", Target->LinkRetrainAttempts);
+    HOST_CHECK_MSG(Target->LinkFailures[0].Count == 0, "%u failures from before the reset still count", Target->LinkFailures[0].Count);
     Commits++;
     return STATUS_SUCCESS;
 }
@@ -393,7 +393,7 @@ static VOID RunWorker(BOOLEAN StopScreen)
     Adapter.TdrStopScreenReset = StopScreen;
     Adapter.MiniportDeviceContext = &Adapter;
     Adapter.MiniportCallbacksValid = 1;
-    Adapter.LinkRetrainAttempts = 4;
+    Adapter.LinkFailures[0].Count = 4;
     KeInitializeMutex(&Adapter.AdapterMutex, 0);
     KeInitializeMutex(&Adapter.KmdExclusiveMutex, 0);
     KeInitializeMutex(&Adapter.MiniportCallbackMutex, 0);

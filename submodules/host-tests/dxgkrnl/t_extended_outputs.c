@@ -1100,8 +1100,14 @@ SetFormats(VOID)
 static VOID
 CommitAgain(PCSTR Case, DXGK_PATH_UPDATE First, DXGK_PATH_UPDATE Second)
 {
+    ULONG i;
+
     /* The retries are used up, so that no rebuild is queued */
-    Adapter.LinkRetrainAttempts = DXGKP_MAX_LINK_RETRAIN_ATTEMPTS;
+    for (i = 0; i < OUTPUTS; i++)
+    {
+        Adapter.LinkFailures[i].TargetId = TARGET_BASE + i;
+        Adapter.LinkFailures[i].Count = DXGKP_MAX_LINK_RETRAIN_ATTEMPTS;
+    }
     HOST_CHECK(DxgkDisplayCommitVidPn(&Adapter) == STATUS_SUCCESS);
     HOST_CHECK_MSG(Update[0] == First && Update[1] == Second, "%s: the outputs are sent as %d and %d, expected %d and %d", Case,
                    Update[0], Update[1], First, Second);
@@ -1117,9 +1123,9 @@ LostLinks(VOID)
     CommitAgain("both links work", DXGK_PATH_UPDATE_MODIFIED, DXGK_PATH_UPDATE_MODIFIED);
     LinkAnswer[1] = LinkConfigurationFailed;
     CommitAgain("the second link fails now", DXGK_PATH_UPDATE_MODIFIED, DXGK_PATH_UPDATE_MODIFIED);
-    CommitAgain("the second link failed", DXGK_PATH_UPDATE_MODIFIED, DXGK_PATH_UPDATE_ADDED);
+    CommitAgain("the second link failed", DXGK_PATH_UPDATE_ADDED, DXGK_PATH_UPDATE_ADDED);
     LinkAnswer[1] = LinkConfigurationSucceeded;
-    CommitAgain("the second link still failed", DXGK_PATH_UPDATE_MODIFIED, DXGK_PATH_UPDATE_ADDED);
+    CommitAgain("the second link still failed", DXGK_PATH_UPDATE_ADDED, DXGK_PATH_UPDATE_ADDED);
     CommitAgain("the second link is back", DXGK_PATH_UPDATE_MODIFIED, DXGK_PATH_UPDATE_MODIFIED);
     DxgkDisplayMarkLinksLost(&Adapter);
     CommitAgain("after a reset", DXGK_PATH_UPDATE_ADDED, DXGK_PATH_UPDATE_ADDED);
@@ -2347,6 +2353,52 @@ QueryOffDesktopParts(VOID)
     Outputs = OUTPUTS;
 }
 
+/* An output is given up for its own failures only, and a commit without it does not forget them */
+static VOID
+FailingLinks(VOID)
+{
+    static DXGK_CHILD_PDO_EXTENSION Child[OUTPUTS];
+    PDXGKP_VIDPN v;
+    ULONG i, First, Second;
+
+    LinkAnswer[0] = LinkAnswer[1] = LinkConfigurationSucceeded;
+    StartOutputs(AnySource, 2);
+    RtlZeroMemory(Child, sizeof(Child));
+    for (i = 0; i < OUTPUTS; i++)
+    {
+        Child[i].Present = Child[i].Connected = TRUE;
+        Child[i].Descriptor.ChildDeviceType = TypeVideoOutput;
+        Child[i].Descriptor.ChildUid = TARGET_BASE + i;
+        Child[i].ConnectSequence = i + 1;
+        InsertTailList(&Adapter.ChildListHead, &Child[i].ListEntry);
+    }
+    v = (PDXGKP_VIDPN)Adapter.VidPn;
+    First = v->Paths[0].VidPnTargetId - TARGET_BASE;
+    Second = v->Paths[1].VidPnTargetId - TARGET_BASE;
+
+    LinkAnswer[Second] = LinkConfigurationFailed;
+    for (i = 0; i < DXGKP_MAX_LINK_RETRAIN_ATTEMPTS; i++)
+        HOST_CHECK(DxgkDisplayCommitVidPn(&Adapter) == STATUS_SUCCESS);
+    LinkAnswer[First] = LinkConfigurationFailed;
+    LinkAnswer[Second] = LinkConfigurationSucceeded;
+    HOST_CHECK(DxgkDisplayCommitVidPn(&Adapter) == STATUS_SUCCESS);
+    HOST_CHECK_MSG(!DxgkVidPnGiveUpLink(&Adapter, TARGET_BASE + First, TRUE), "the first output is given up for failures of the second");
+
+    LinkAnswer[First] = LinkConfigurationSucceeded;
+    v->NumPaths = 1;
+    HOST_CHECK(DxgkDisplayCommitVidPn(&Adapter) == STATUS_SUCCESS);
+    v->NumPaths = 2;
+    HOST_CHECK(!DxgkVidPnGiveUpLink(&Adapter, TARGET_BASE + Second, TRUE));
+    LinkAnswer[Second] = LinkConfigurationFailed;
+    HOST_CHECK(DxgkDisplayCommitVidPn(&Adapter) == STATUS_SUCCESS);
+    HOST_CHECK_MSG(DxgkVidPnGiveUpLink(&Adapter, TARGET_BASE + Second, TRUE), "the second output is not given up");
+    HOST_CHECK_MSG(!DxgkVidPnGiveUpLink(&Adapter, TARGET_BASE + First, TRUE), "the first output is given up as well");
+
+    InitializeListHead(&Adapter.ChildListHead);
+    LinkAnswer[0] = LinkAnswer[1] = ConnectionStatusUninitialized;
+    StopOutputs("failing links");
+}
+
 int
 main(void)
 {
@@ -2369,6 +2421,7 @@ main(void)
     ListModesOffDesktop();
     ForgetStaleModes();
     QueryOffDesktopParts();
+    FailingLinks();
     for (Kind = ListsOneOutput; Kind <= AnySource; Kind++)
     {
         for (Rasters = PlainFirst; Rasters <= BlankedOnly; Rasters++)

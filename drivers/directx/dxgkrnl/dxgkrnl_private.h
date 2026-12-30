@@ -1355,11 +1355,12 @@ struct _DXGKRNL_ADAPTER
 
     /*
      * Link re-training after SetTimingsFromVidPn reports
-     * LinkConfigurationFailed.  Attempts counts consecutive failures and is
-     * cleared by a mode set whose link came up; Pending records a retry that
-     * could not be queued because the adapter had not finished starting.
+     * LinkConfigurationFailed.  Failures counts the consecutive ones of each
+     * output, guarded by ChildListLock, and is cleared for the outputs of a
+     * mode set whose links all came up; Pending records a retry that could
+     * not be queued because the adapter had not finished starting.
      */
-    volatile LONG               LinkRetrainAttempts;
+    DXGK_HOTPLUG_LINK_FAILURES  LinkFailures[DXGKP_MAX_COMMITTED_TARGETS];
     volatile LONG               LinkRetrainPending;
     /* Sources (bit per VidPN source) whose link is being configured: the
      * driver reported LinkConfigurationStarted and not yet Succeeded or
@@ -4309,6 +4310,12 @@ DxgkVidPnQueueHotPlugRebuild(
 BOOLEAN
 DxgkVidPnHasHotPlugWork(
     _In_ PDXGKRNL_ADAPTER Adapter);
+
+BOOLEAN
+DxgkVidPnGiveUpLink(
+    _In_ PDXGKRNL_ADAPTER Adapter,
+    _In_ D3DDDI_VIDEO_PRESENT_TARGET_ID TargetId,
+    _In_ BOOLEAN OnlyQuery);
 
 NTSTATUS
 DxgkVidPnQueueConnectionChangeDrain(

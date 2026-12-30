@@ -2600,6 +2600,66 @@ DxgkpVidPnDrivesTarget(
     return FALSE;
 }
 
+/* A connected output that has a target slot and whose link was not given up, other than the excluded one */
+static BOOLEAN
+DxgkpHasUsableOutputLocked(
+    _In_ PDXGKRNL_ADAPTER Adapter,
+    _In_opt_ PDXGKP_VIDPN VidPn,
+    _In_ D3DDDI_VIDEO_PRESENT_TARGET_ID ExcludedTargetId)
+{
+    PLIST_ENTRY Entry;
+
+    ASSERT(KeGetCurrentIrql() == DISPATCH_LEVEL);
+    for (Entry = Adapter->ChildListHead.Flink; Entry != &Adapter->ChildListHead; Entry = Entry->Flink)
+    {
+        PDXGK_CHILD_PDO_EXTENSION Child = CONTAINING_RECORD(Entry, DXGK_CHILD_PDO_EXTENSION, ListEntry);
+
+        if (Child->Present && Child->Connected && !Child->Joined &&
+            Child->EnumerationEpoch == Adapter->ChildEnumerationEpoch &&
+            Child->Descriptor.ChildDeviceType == TypeVideoOutput &&
+            Child->Descriptor.ChildUid != ExcludedTargetId &&
+            !DxgkHotPlugWorkCoreLinkGivenUp(Child->LinkGivenUpSequence, Child->ConnectSequence) &&
+            (VidPn == NULL || DxgkVidPnTargetIndexFromId(VidPn, Child->Descriptor.ChildUid) != MAXULONG))
+        {
+            return TRUE;
+        }
+    }
+    return FALSE;
+}
+
+/*
+ * Leaves an output whose link does not come up out of the topology while another one can show the desktop.
+ * A miniport may keep reporting the output it stands in with while no monitor is there, and refuse to drive it
+ * once a monitor is back.  Returns FALSE when there is nothing to fall back to.
+ */
+BOOLEAN
+DxgkVidPnGiveUpLink(
+    _In_ PDXGKRNL_ADAPTER Adapter,
+    _In_ D3DDDI_VIDEO_PRESENT_TARGET_ID TargetId,
+    _In_ BOOLEAN OnlyQuery)
+{
+    PLIST_ENTRY Entry;
+    KIRQL OldIrql;
+    BOOLEAN GivenUp = FALSE;
+
+    KeAcquireSpinLock(&Adapter->ChildListLock, &OldIrql);
+    for (Entry = Adapter->ChildListHead.Flink; Entry != &Adapter->ChildListHead; Entry = Entry->Flink)
+    {
+        PDXGK_CHILD_PDO_EXTENSION Child = CONTAINING_RECORD(Entry, DXGK_CHILD_PDO_EXTENSION, ListEntry);
+
+        if (!Child->Present || Child->Descriptor.ChildUid != TargetId || Child->Descriptor.ChildDeviceType != TypeVideoOutput)
+            continue;
+        if (!DxgkpHasUsableOutputLocked(Adapter, NULL, TargetId))
+            break;
+        if (!OnlyQuery)
+            Child->LinkGivenUpSequence = Child->ConnectSequence + 1;
+        GivenUp = DxgkHotPlugWorkCoreLinkGivenUp(Child->LinkGivenUpSequence, Child->ConnectSequence);
+        break;
+    }
+    KeReleaseSpinLock(&Adapter->ChildListLock, OldIrql);
+    return GivenUp;
+}
+
 static NTSTATUS
 DxgkpSnapshotHotPlugMonitor(
     _In_ PDXGKRNL_ADAPTER Adapter,
@@ -2613,6 +2673,7 @@ DxgkpSnapshotHotPlugMonitor(
     ULONG ConnectedCount = 0;
     BOOLEAN ConnectedDriven = FALSE;
     BOOLEAN Driven;
+    BOOLEAN SkipGivenUp;
     DXGK_HOTPLUG_OUTPUT_ORDER Outputs, Order;
 
     ASSERT(VidPn != NULL);
@@ -2629,12 +2690,14 @@ DxgkpSnapshotHotPlugMonitor(
         KeReleaseSpinLock(&Adapter->ChildListLock, OldIrql);
         return STATUS_DEVICE_NOT_READY;
     }
+    SkipGivenUp = DxgkpHasUsableOutputLocked(Adapter, VidPn, D3DDDI_ID_UNINITIALIZED);
     Outputs.Count = 0;
     for (Entry = Adapter->ChildListHead.Flink; Entry != &Adapter->ChildListHead; Entry = Entry->Flink)
     {
         PDXGK_CHILD_PDO_EXTENSION Child = CONTAINING_RECORD(Entry, DXGK_CHILD_PDO_EXTENSION, ListEntry);
 
         if (Outputs.Count < RTL_NUMBER_OF(Outputs.Target) && Child->Present && Child->Connected && !Child->Joined &&
+            !(SkipGivenUp && DxgkHotPlugWorkCoreLinkGivenUp(Child->LinkGivenUpSequence, Child->ConnectSequence)) &&
             Child->EnumerationEpoch == Snapshot->ChildEnumerationEpoch &&
             Child->Descriptor.ChildDeviceType == TypeVideoOutput &&
             DxgkVidPnTargetIndexFromId(VidPn, Child->Descriptor.ChildUid) != MAXULONG)
@@ -2651,6 +2714,8 @@ DxgkpSnapshotHotPlugMonitor(
             continue;
         /* An output joined into a tiled target is driven through that one. */
         if (!Child->Connected || Child->Joined)
+            continue;
+        if (SkipGivenUp && DxgkHotPlugWorkCoreLinkGivenUp(Child->LinkGivenUpSequence, Child->ConnectSequence))
             continue;
         ConnectedCount++;
         Snapshot->NewestConnectSequence = max(Snapshot->NewestConnectSequence, Child->ConnectSequence);
@@ -2707,6 +2772,7 @@ DxgkpSnapshotHotPlugMonitor(
                     Child->EnumerationEpoch != Snapshot->ChildEnumerationEpoch ||
                     Child->Descriptor.ChildDeviceType != TypeVideoOutput ||
                     Child->Joined ||
+                    (SkipGivenUp && DxgkHotPlugWorkCoreLinkGivenUp(Child->LinkGivenUpSequence, Child->ConnectSequence)) ||
                     DxgkVidPnTargetIndexFromId(VidPn, Child->Descriptor.ChildUid) == MAXULONG)
                 {
                     continue;
@@ -4566,7 +4632,12 @@ Cleanup:
     if (NotifyMonitorEvent && NT_SUCCESS(Status))
         DxgkDisplayNotifyMonitorEvent(Adapter);
     if (NT_SUCCESS(Status))
+    {
         DxgkDisplayPresentBootScreen(Adapter);
+        /* The commit can put another surface on the screen, which nothing draws to while the desktop is idle */
+        if (Adapter->VidPnCommitted && DxgkIsDisplayAdapter(Adapter))
+            DxgkDisplayRepaintDesktop(Adapter);
+    }
     ExFreePoolWithTag(OldPaths, TAG_DXGK_VIDPN);
     ExFreePoolWithTag(Snapshot, TAG_DXGK_VIDPN);
     return Status;
@@ -10430,6 +10501,9 @@ DxgkVidPnSetVideoMode(
         if (SwitchPrimary)
             DxgkpExchangeSharedPrimaryLocked(Adapter, &ParkedPrimary);
         RollbackStatus = DxgkpDisplayCommitVidPnCandidateWithTarget(Adapter, (D3DKMDT_HVIDPN)Rollback, &OldTarget, &RollbackResult);
+        /* The link was lost, not the configuration: keep it and let the rebuild that was queued find an output */
+        if (RollbackStatus == STATUS_GRAPHICS_MODE_NOT_IN_MODESET)
+            RollbackStatus = DxgkpDisplayCommitVidPnCandidate(Adapter, (D3DKMDT_HVIDPN)Rollback, &RollbackResult);
         if (NT_SUCCESS(RollbackStatus) && RollbackResult.VidPnCommitted && SwitchPrimary &&
             Adapter->SharedPrimaryAllocationHandle != NULL &&
             Adapter->SharedPrimaryWidth == OldWidth && Adapter->SharedPrimaryHeight == OldHeight)

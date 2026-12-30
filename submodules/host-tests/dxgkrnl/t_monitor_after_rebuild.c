@@ -32,6 +32,8 @@ VOID DxgkpEndSharedSurfaceMutationLocked(PDXGKRNL_ADAPTER Tested) { Tested->Shar
 VOID DxgkpDisplayPublishInitialMode(PDXGKRNL_ADAPTER Tested, BOOLEAN RequestedMode) { }
 VOID DxgkDisplayNotifyMonitorEvent(PDXGKRNL_ADAPTER Tested) { }
 VOID DxgkDisplayPresentBootScreen(PDXGKRNL_ADAPTER Tested) { }
+VOID DxgkDisplayRepaintDesktop(PDXGKRNL_ADAPTER Tested) { }
+BOOLEAN DxgkIsDisplayAdapter(PDXGKRNL_ADAPTER Tested) { return TRUE; }
 
 VOID NTAPI IoInvalidateDeviceRelations(PDEVICE_OBJECT DeviceObject, DEVICE_RELATION_TYPE Type)
 {

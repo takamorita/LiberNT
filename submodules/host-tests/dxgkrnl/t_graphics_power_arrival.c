@@ -62,6 +62,8 @@ VOID DxgkDisplayNotifyMonitorEvent(PDXGKRNL_ADAPTER Adapter) { }
 NTSTATUS DxgkPnpEnumerateStartedAdapter(PDXGKRNL_ADAPTER Adapter) { return STATUS_RETRY; }
 VOID DxgkDisplayPresentBootScreen(PDXGKRNL_ADAPTER Adapter) { }
 BOOLEAN DxgkPnpReleaseRebuiltMonitorsLocked(PDXGKRNL_ADAPTER Adapter) { return FALSE; }
+VOID DxgkDisplayRepaintDesktop(PDXGKRNL_ADAPTER Adapter) { }
+BOOLEAN DxgkIsDisplayAdapter(PDXGKRNL_ADAPTER Adapter) { return TRUE; }
 VOID DxgkBeginAdapterRundown(PDXGKRNL_ADAPTER Adapter) { HOST_CHECK_MSG(FALSE, "a hot-plug pass gave the adapter up"); }
 
 static PDXGKRNL_ADAPTER Tested;
