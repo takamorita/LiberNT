@@ -24,6 +24,7 @@ host_c_test(NAME dxgkrnl.display_only_outputs SOURCE t_display_only_outputs.c CO
 host_c_test(NAME dxgkrnl.display_arrival SOURCE t_display_arrival.c COMPONENT dxgkrnl)
 host_c_test(NAME dxgkrnl.source_display_removal SOURCE t_source_display_removal.c COMPONENT dxgkrnl)
 host_c_test(NAME dxgkrnl.primary_placement SOURCE t_primary_placement.c COMPONENT dxgkrnl)
+host_c_test(NAME dxgkrnl.seat_sources SOURCE t_seat_sources.c COMPONENT dxgkrnl)
 host_c_test(NAME dxgkrnl.invalid_memory_ranges SOURCE t_invalid_memory_ranges.c COMPONENT dxgkrnl
             SOURCES ${LIBERNT_HOST_SOURCE_ROOT}/drivers/directx/dxgkrnl/object_core.c
                     ${LIBERNT_HOST_SOURCE_ROOT}/drivers/directx/dxgkrnl/vidmm_worker_drain_core.c)
