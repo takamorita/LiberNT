@@ -1,0 +1,42 @@
+; LiberNT VirtIO GPU Display Adapter
+
+[Version]
+Signature="$Windows NT$"
+LayoutFile=layout.inf
+Class=Display
+ClassGUID={4D36E968-E325-11CE-BFC1-08002BE10318}
+Provider=%LiberNT%
+DriverVer=12/30/2026,1.0.0.0
+
+[DestinationDirs]
+DefaultDestDir=12
+
+[Manufacturer]
+%StdMfg%=StdMfg
+
+[StdMfg]
+%VioGpu.DeviceDesc%=VioGpu_Install,PCI\VEN_1AF4&DEV_1050
+
+[VioGpu_Install]
+AddReg=VioGpu_SoftwareSettings
+
+[VioGpu_SoftwareSettings]
+HKR,,"Device Description",%REG_SZ%,"%VioGpu.DeviceDesc%"
+
+[VioGpu_Install.Services]
+AddService=viogpu,0x00000002,VioGpu_Service
+
+[VioGpu_Service]
+DisplayName=%VioGpu.ServiceDesc%
+ServiceType=1
+StartType=3
+ErrorControl=0
+ServiceBinary=%12%\viogpu.sys
+LoadOrderGroup=Video
+
+[Strings]
+LiberNT="LiberNT"
+StdMfg="(Standard display types)"
+VioGpu.DeviceDesc="LiberNT VirtIO GPU Display Adapter"
+VioGpu.ServiceDesc="LiberNT VirtIO GPU Display Driver"
+REG_SZ=0x00000000
