@@ -3775,6 +3775,8 @@ IntChangeDisplaySettings(
             lResult = DISP_CHANGE_SUCCESSFUL;
             ExFreePoolWithTag(ppdev->pdmwDev, GDITAG_DEVMODE);
             ppdev->pdmwDev = newDevMode;
+            /* A mode chosen without a monitor is the one to keep when the monitor returns */
+            ppdev->pGraphicsDevice->sizlUnplugged.cx = 0;
 
             UserUpdateFullscreen(flags);
 
@@ -5066,6 +5068,37 @@ UserLeaveUnpluggedDisplays(VOID)
     }
 }
 
+/* The driver starts a monitor that returns in a mode of its own; the display goes back to the one it had if the monitor lists it */
+static BOOL
+UserSelectUnpluggedMode(
+    _In_ PGRAPHICS_DEVICE pGraphicsDevice,
+    _In_ SIZEL sizl,
+    _In_ ULONG ulFrequency,
+    _Inout_ PDEVMODEW pdm)
+{
+    const DEVMODEW *pdmListed;
+    ULONG i;
+
+    if (!UserDeviceListsSize(pGraphicsDevice, (ULONG)sizl.cx, (ULONG)sizl.cy))
+        return FALSE;
+
+    pdm->dmPelsWidth = (DWORD)sizl.cx;
+    pdm->dmPelsHeight = (DWORD)sizl.cy;
+    pdm->dmFields &= ~DM_DISPLAYFREQUENCY;
+    for (i = 0; i < pGraphicsDevice->cDevModes; i++)
+    {
+        pdmListed = pGraphicsDevice->pDevModeList[i].pdm;
+        if (pdmListed->dmPelsWidth == pdm->dmPelsWidth && pdmListed->dmPelsHeight == pdm->dmPelsHeight &&
+            pdmListed->dmDisplayFrequency == ulFrequency)
+        {
+            pdm->dmFields |= DM_DISPLAYFREQUENCY;
+            pdm->dmDisplayFrequency = ulFrequency;
+            break;
+        }
+    }
+    return TRUE;
+}
+
 VOID
 NTAPI
 co_UserProcessDisplayConfigurationUpdate(VOID)
@@ -5073,11 +5106,12 @@ co_UserProcessDisplayConfigurationUpdate(VOID)
     PGRAPHICS_DEVICE pGraphicsDevice;
     VIDEO_MODE_INFORMATION ModeInfo;
     UNICODE_STRING ustrDevice;
-    DEVMODEW dm;
+    DEVMODEW dm, dmDriver;
     PPDEVOBJ ppdev;
-    ULONG iDevNum, cbReturned;
+    SIZEL sizlUnplugged;
+    ULONG iDevNum, cbReturned, ulUnpluggedFrequency;
     LONG lResult, lMonitorEvent, lUpdate;
-    BOOL bEventDevice;
+    BOOL bEventDevice, bLost, bReturned, bReenable;
 
     /* A remote session returns to the display it parked; a removed display leaves with the update below */
     if (InterlockedExchange(&gUserDisplayDetachPending, 0) != 0)
@@ -5114,17 +5148,31 @@ co_UserProcessDisplayConfigurationUpdate(VOID)
         ppdev = EngpGetPDEV(&ustrDevice);
         if (ppdev == NULL)
         {
+            /* The layouts and the settings know the mode of a display that joins again */
+            pGraphicsDevice->sizlUnplugged.cx = 0;
             /* A detached display device lists the modes of whatever output it drives now */
             if (!EngpBuildDetachedModeList(pGraphicsDevice, TRUE) && bEventDevice)
                 UserKeepMonitorEvent(pGraphicsDevice, lMonitorEvent, lUpdate);
             continue;
         }
 
-        if (gpmdev != NULL && gpmdev->cDev > 1 && EngpDisplayLostMonitor(pGraphicsDevice, NULL))
+        bLost = EngpDisplayLostMonitor(pGraphicsDevice, NULL);
+        if (gpmdev != NULL && gpmdev->cDev > 1 && bLost)
         {
             PDEVOBJ_vRelease(ppdev);
             continue;
         }
+
+        /* The only display stays on the desktop without its monitor */
+        if (bLost && pGraphicsDevice->sizlUnplugged.cx == 0)
+        {
+            pGraphicsDevice->sizlUnplugged.cx = (LONG)ppdev->pdmwDev->dmPelsWidth;
+            pGraphicsDevice->sizlUnplugged.cy = (LONG)ppdev->pdmwDev->dmPelsHeight;
+            pGraphicsDevice->ulUnpluggedFrequency = ppdev->pdmwDev->dmDisplayFrequency;
+        }
+        sizlUnplugged = pGraphicsDevice->sizlUnplugged;
+        ulUnpluggedFrequency = pGraphicsDevice->ulUnpluggedFrequency;
+        bReturned = !bLost && sizlUnplugged.cx != 0;
 
         RtlZeroMemory(&ModeInfo, sizeof(ModeInfo));
         if (EngDeviceIoControl((HANDLE)pGraphicsDevice->DeviceObject,
@@ -5146,7 +5194,8 @@ co_UserProcessDisplayConfigurationUpdate(VOID)
             continue;
         }
 
-        if (!EngpDisplayTakesDriverMode(bEventDevice, PDEVOBJ_bIsScaled(ppdev),
+        if (!bReturned &&
+            !EngpDisplayTakesDriverMode(bEventDevice, PDEVOBJ_bIsScaled(ppdev),
                                         ModeInfo.VisScreenWidth == ppdev->pdmwDev->dmPelsWidth &&
                                         ModeInfo.VisScreenHeight == ppdev->pdmwDev->dmPelsHeight &&
                                         (ModeInfo.Frequency == 0 || ModeInfo.Frequency == ppdev->pdmwDev->dmDisplayFrequency)))
@@ -5168,9 +5217,33 @@ co_UserProcessDisplayConfigurationUpdate(VOID)
         }
         PDEVOBJ_vRefreshModeList(ppdev);
         PDEVOBJ_vRelease(ppdev);
+        dmDriver = dm;
+        bReenable = bEventDevice;
+        if (bReturned)
+        {
+            bReturned = UserSelectUnpluggedMode(pGraphicsDevice, sizlUnplugged, ulUnpluggedFrequency, &dm);
+            /* The driver left the mode while the display kept it, also when the event went to another session */
+            bReenable = TRUE;
+        }
 
         /* The driver moved the surface it maps for the device, so even the active mode is set again */
-        lResult = IntChangeDisplaySettings(&ustrDevice, &dm, CDS_RESET, bEventDevice);
+        lResult = IntChangeDisplaySettings(&ustrDevice, &dm, CDS_RESET, bReenable);
+        /* An event is tried twice, and the second time the mode of the driver is better than none */
+        if (lResult != DISP_CHANGE_SUCCESSFUL && bReturned && lMonitorEvent != MONITOR_EVENT_NEW)
+        {
+            dm = dmDriver;
+            lResult = IntChangeDisplaySettings(&ustrDevice, &dm, CDS_RESET, bReenable);
+        }
+        /* The mode the driver set meanwhile is not the one to go back to */
+        if (bLost)
+        {
+            pGraphicsDevice->sizlUnplugged = sizlUnplugged;
+            pGraphicsDevice->ulUnpluggedFrequency = ulUnpluggedFrequency;
+        }
+        else if (lResult == DISP_CHANGE_SUCCESSFUL || !bReturned)
+        {
+            pGraphicsDevice->sizlUnplugged.cx = 0;
+        }
         if (lResult != DISP_CHANGE_SUCCESSFUL)
         {
             ERR("Display %wZ: monitor change to %lux%lu failed (%ld)\n",
