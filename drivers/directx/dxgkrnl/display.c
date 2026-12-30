@@ -1471,6 +1471,21 @@ DxgkpFindTargetModeOfSize(
     return Best != ~0ULL;
 }
 
+/* No v-sync may come any more for a flip that waits on a source outside KeptSources */
+static VOID
+DxgkpOvertakeFlips(
+    _Inout_ PDXGKRNL_ADAPTER Adapter,
+    _In_ ULONG KeptSources)
+{
+    ULONG Source;
+
+    for (Source = 0; Source < RTL_NUMBER_OF(Adapter->ScanoutOvertakenGeneration); Source++)
+    {
+        if (!(KeptSources & (1UL << Source)))
+            InterlockedIncrement64(&Adapter->ScanoutOvertakenGeneration[Source]);
+    }
+}
+
 /* The pinned modes and the settings of a path, as the miniport is given them */
 static VOID
 DxgkpDescribeCommittedOutput(
@@ -3604,6 +3619,7 @@ DxgkpDisplayCommitVidPnCandidateWithTarget(
     BOOLEAN SkipDodVidPnNegotiation;
     BOOLEAN KmdTransaction = FALSE;
     BOOLEAN MiniportModeSetFailed = FALSE;
+    ULONG KeptSources = 0;
     BOOLEAN TopologyEmpty;
     BOOLEAN UseSetTimings;
     ULONG NewCommittedWidth;
@@ -4614,8 +4630,11 @@ DxgkpDisplayCommitVidPnCandidateWithTarget(
          * them sets all of them again, unless it only follows the monitors. */
         for (i = 0; (UnchangedCount != TimingCount || VidPn->LeavesUnchanged) && i < VidPn->NumPaths; i++)
         {
-            if (Unchanged[i])
-                TimingPaths[i].Input.VidPnPathUpdates = DXGK_PATH_UPDATE_UNMODIFIED;
+            if (!Unchanged[i])
+                continue;
+            TimingPaths[i].Input.VidPnPathUpdates = DXGK_PATH_UPDATE_UNMODIFIED;
+            if (VidPn->Paths[i].VidPnSourceId < 32)
+                KeptSources |= 1UL << VidPn->Paths[i].VidPnSourceId;
         }
         for (i = 0; i < TimingCount; i++)
         {
@@ -4646,6 +4665,7 @@ DxgkpDisplayCommitVidPnCandidateWithTarget(
         }
         /* After a failure nothing is known to be as it was */
         RtlZeroMemory(Adapter->CommittedOutputs, sizeof(Adapter->CommittedOutputs));
+        DxgkpOvertakeFlips(Adapter, KeptSources);
         _SEH2_TRY
         {
             Status = SetTimingsCallback(
@@ -4868,6 +4888,9 @@ DxgkpDisplayCommitVidPnCandidateWithTarget(
         }
     }
 
+    /* Also a flip that was programmed while the miniport changed the mode */
+    if (!ForceDodPresentOnlyPath)
+        DxgkpOvertakeFlips(Adapter, KeptSources);
     if (!ForceDodPresentOnlyPath && !TopologyEmpty)
     {
         for (i = 0; i < VidPn->NumPaths; i++)

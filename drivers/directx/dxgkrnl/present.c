@@ -5777,6 +5777,7 @@ DxgkpWaitForMmioScanout(
     _In_ PDXGKRNL_PRESENT_QUEUE Queue,
     _In_ PDXGKRNL_PRESENT_ENTRY Entry,
     _In_ LONG64 ResetGeneration,
+    _In_ LONG64 OvertakenGeneration,
     _In_ BOOLEAN Armed,
     _In_ LONG64 TargetSequence,
     _In_ BOOLEAN MatchAddress,
@@ -5846,7 +5847,9 @@ DxgkpWaitForMmioScanout(
         {
             Start = KeQueryInterruptTime();
         }
-        /* FIXME: a flip that a mode set overtakes waits out the limit and its device is lost; it should be flushed before the mode set */
+        /* A mode set took the output from the source or changed it: the flip is not shown, which is no fault of its device */
+        if (InterlockedCompareExchange64(&Adapter->ScanoutOvertakenGeneration[SourceId], 0, 0) != OvertakenGeneration)
+            return STATUS_GRAPHICS_PRESENT_OCCLUDED;
         if (KeQueryInterruptTime() - Start >= DXGK_MMIO_FLIP_TIMEOUT_100NS)
             return STATUS_IO_TIMEOUT;
         Status = KeWaitForSingleObject(&Queue->MmioVSyncEvent, Executive, KernelMode, FALSE, &Timeout);
@@ -6699,6 +6702,7 @@ DxgkpExecuteMmioFlipOnce(
     DXGKP_MMIO_MPO3_CALL Mpo3Call;
 #endif
     ULONG64 WaitPresentId = 0;
+    LONG64 OvertakenGeneration;
     BOOLEAN Mpo3CompleteOnReturn = FALSE;
     BOOLEAN OverlayPinned[RXGK_PRESENT_MAX_OVERLAYS] = {0};
     PHYSICAL_ADDRESS OverlayAddress[RXGK_PRESENT_MAX_OVERLAYS];
@@ -6766,11 +6770,12 @@ DxgkpExecuteMmioFlipOnce(
         goto Cleanup;
     ASSERT(ScanoutLease);
     ResetGeneration = InterlockedCompareExchange64(&Adapter->VBlankResetGeneration, 0, 0);
+    OvertakenGeneration = InterlockedCompareExchange64(&Adapter->ScanoutOvertakenGeneration[Queue->VidPnSourceId], 0, 0);
     Address.QuadPart = 0;
     TargetSequence = Queue->MmioLastFlipSequence;
     if (Entry->FlipInterval > D3DDDI_FLIPINTERVAL_ONE)
         TargetSequence += Entry->FlipInterval - 1;
-    Status = DxgkpWaitForMmioScanout(Queue, Entry, ResetGeneration, FALSE, TargetSequence, FALSE, Address, 0, &ObservedSequence);
+    Status = DxgkpWaitForMmioScanout(Queue, Entry, ResetGeneration, OvertakenGeneration, FALSE, TargetSequence, FALSE, Address, 0, &ObservedSequence);
     if (!NT_SUCCESS(Status))
         goto Cleanup;
 
@@ -6876,6 +6881,8 @@ DxgkpExecuteMmioFlipOnce(
         Status = STATUS_GRAPHICS_PRESENT_OCCLUDED;
         goto Cleanup;
     }
+    /* Only a mode set from here on overtakes this flip */
+    OvertakenGeneration = InterlockedCompareExchange64(&Adapter->ScanoutOvertakenGeneration[Queue->VidPnSourceId], 0, 0);
     ModeSetGeneration = InterlockedCompareExchange64(&Adapter->ScanoutModeSetGeneration[Queue->VidPnSourceId], 0, 0);
     ASSERT(!Queue->PendingReleased);
     Queue->PendingReleased = Entry->FlipReleased;
@@ -7075,7 +7082,7 @@ DxgkpExecuteMmioFlipOnce(
     }
     else
     {
-        Status = DxgkpWaitForMmioScanout(Queue, Entry, ResetGeneration, TRUE, FlipCall.ArmSequence + 1, TRUE, Address, WaitPresentId, &ObservedSequence);
+        Status = DxgkpWaitForMmioScanout(Queue, Entry, ResetGeneration, OvertakenGeneration, TRUE, FlipCall.ArmSequence + 1, TRUE, Address, WaitPresentId, &ObservedSequence);
     }
     if (NT_SUCCESS(Status))
     {

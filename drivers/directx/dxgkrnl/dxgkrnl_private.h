@@ -1531,6 +1531,8 @@ struct _DXGKRNL_ADAPTER
     DECLSPEC_ALIGN(8) volatile LONG64 VsyncScanoutSequence[32];
     /* Mode sets the miniport accepted for each source. */
     DECLSPEC_ALIGN(8) volatile LONG64 ScanoutModeSetGeneration[32];
+    /* Mode sets that change or remove the output of each source, counted before the miniport gets them and after. */
+    DECLSPEC_ALIGN(8) volatile LONG64 ScanoutOvertakenGeneration[32];
     DECLSPEC_ALIGN(8) volatile LONG64 ScanoutSourceSize[32];
     volatile LONG               ScanoutSourceFormat[32];
     /* What each v-sync notification reported.  The sequence selects the
