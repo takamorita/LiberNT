@@ -33,5 +33,6 @@ host_c_test(NAME audio.hdaudio_levels SOURCE t_hdaudio_levels.cpp COMPONENT hdau
 host_c_test(NAME audio.hdaudbus_striping SOURCE t_hdaudbus_striping.cpp COMPONENT hdaudbus)
 host_c_test(NAME audio.hdaudbus_device_information SOURCE t_hdaudbus_device_information.cpp COMPONENT hdaudbus)
 host_c_test(NAME audio.hdaudbus_control_memory SOURCE t_hdaudbus_control_memory.cpp COMPONENT hdaudbus)
+host_c_test(NAME audio.hdaudbus_dma_buffer SOURCE t_hdaudbus_dma_buffer.cpp COMPONENT hdaudbus)
 host_c_test(NAME audio.hdaudbus_codec_eject SOURCE t_hdaudbus_codec_eject.cpp COMPONENT hdaudbus)
 host_c_test(NAME audio.portcls_queued_start SOURCE t_portcls_queued_start.cpp COMPONENT portcls)
