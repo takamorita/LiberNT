@@ -88,6 +88,8 @@ typedef struct _GRAPHICS_DEVICE
     SIZEL            sizlOwn;                        /* The size it showed before it was duplicated */
     SIZEL            sizlStart;                      /* The mode it first joined the desktop in, or joined in as a new display */
     ULONG            ulStartFrequency;
+    SIZEL            sizlUnplugged;                  /* The mode it had when the monitor of the only display went away, or 0 */
+    ULONG            ulUnpluggedFrequency;
 } GRAPHICS_DEVICE, *PGRAPHICS_DEVICE;
 
 typedef struct _PDEVOBJ
