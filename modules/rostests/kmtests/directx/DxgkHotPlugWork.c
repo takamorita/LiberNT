@@ -161,6 +161,21 @@ static VOID DxgkHotPlugWorkTestSourcePrimary(VOID)
     ok_bool_false(DxgkHotPlugWorkCoreSourceHasOwnPrimary(16, 0, 32, 16), "a source beyond the primary table gets none");
 }
 
+static VOID DxgkHotPlugWorkTestDisplayOnlySources(VOID)
+{
+    ok_bool_true(DxgkHotPlugWorkCoreSourceNeedsPrimaryAllocation(TRUE, FALSE), "a further source of a full miniport scans out an allocation");
+    ok_bool_false(DxgkHotPlugWorkCoreSourceNeedsPrimaryAllocation(TRUE, TRUE), "a further source of a display-only miniport has no allocation");
+    ok_bool_false(DxgkHotPlugWorkCoreSourceNeedsPrimaryAllocation(FALSE, FALSE), "the desktop source keeps the shared primary");
+    ok_bool_true(DxgkHotPlugWorkCoreRegistersSourceDisplays(TRUE, TRUE), "the display-only desktop adapter shows its further sources");
+    ok_bool_false(DxgkHotPlugWorkCoreRegistersSourceDisplays(TRUE, FALSE), "a display-only adapter without the desktop shows none");
+    ok_bool_true(DxgkHotPlugWorkCoreRegistersSourceDisplays(FALSE, TRUE), "the desktop adapter shows its further sources");
+    ok_bool_true(DxgkHotPlugWorkCoreRegistersSourceDisplays(FALSE, FALSE), "a full adapter without the desktop shows its sources");
+    ok_bool_true(DxgkHotPlugWorkCoreSourcePresentsGdi(1, TRUE, TRUE), "a further display-only source presents what GDI drew");
+    ok_bool_false(DxgkHotPlugWorkCoreSourcePresentsGdi(1, FALSE, TRUE), "a further source of a full miniport is left to the compositor");
+    ok_bool_true(DxgkHotPlugWorkCoreSourcePresentsGdi(0, FALSE, FALSE), "the first source of an adapter without the desktop presents what GDI drew");
+    ok_bool_false(DxgkHotPlugWorkCoreSourcePresentsGdi(1, FALSE, FALSE), "a further source of an adapter without the desktop is left to the compositor");
+}
+
 static VOID DxgkHotPlugWorkTestDisplayChangeNotice(VOID)
 {
     ok_bool_false(DxgkHotPlugWorkCoreNotifiesDisplayChange(TRUE, FALSE, TRUE, FALSE, FALSE), "the same monitor on the same paths and size changes nothing for the session");
@@ -461,6 +476,7 @@ START_TEST(DxgkHotPlugWork)
     DxgkHotPlugWorkTestPathImportance();
     DxgkHotPlugWorkTestExtendSource();
     DxgkHotPlugWorkTestSourcePrimary();
+    DxgkHotPlugWorkTestDisplayOnlySources();
     DxgkHotPlugWorkTestDisplayChangeNotice();
     DxgkHotPlugWorkTestConnectorChangeBeforeStart();
     DxgkHotPlugWorkTestTargetEnumCursor();
