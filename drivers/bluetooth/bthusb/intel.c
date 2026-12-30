@@ -35,7 +35,7 @@ BOOLEAN
 BthUsbIntelHasBootloader(USHORT VendorId, USHORT ProductId)
 {
     return VendorId == 0x8087 &&
-           (ProductId == 0x0026 ||  /* AX201 */
+           (ProductId == 0x0026 ||  /* AX201, AX101 */
             ProductId == 0x0033);   /* AX211 */
 }
 
