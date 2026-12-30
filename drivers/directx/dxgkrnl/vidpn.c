@@ -3625,8 +3625,7 @@ DxgkpFindUnchangedPath(
     CONST D3DKMDT_VIDEO_SIGNAL_INFO *Now = DxgkVidPnQueryTargetMonitorPreferredTiming(VidPn, TargetId);
     ULONG Index;
 
-    if (!Adapter->VidPnCommitted || Adapter->MiniportContext == NULL ||
-        Adapter->MiniportContext->IsDisplayOnlyDriver || Adapter->MiniportContext->IsBasicDisplayFallback ||
+    if (!Adapter->VidPnCommitted || Adapter->MiniportContext == NULL || Adapter->MiniportContext->IsBasicDisplayFallback ||
         DXGK_CB(Adapter, DxgkDdiEnumVidPnCofuncModality) == NULL)
     {
         return MAXULONG;
@@ -3804,6 +3803,8 @@ DxgkpKeepPathSources(
         VidPn->Paths[0].VidPnSourceId = Adapter->LoneOutputSource;
         return;
     }
+    if (Adapter->MiniportContext == NULL || Adapter->MiniportContext->IsDisplayOnlyDriver)
+        return;
     for (Index = 0; Index < VidPn->NumPaths; Index++)
     {
         D3DDDI_VIDEO_PRESENT_TARGET_ID TargetId = VidPn->Paths[Index].VidPnTargetId;
@@ -3818,6 +3819,54 @@ DxgkpKeepPathSources(
     }
     for (Index = 0; Index < VidPn->NumPaths; Index++)
         VidPn->Paths[Index].VidPnSourceId = Sources[Index];
+}
+
+/* The output of a seat stays on its source whatever monitors the others have. The outputs of the console come first, and one without
+ * a source of its own shows the picture of source 0 */
+static VOID
+DxgkpPinSeatPaths(
+    _In_ PDXGKRNL_ADAPTER Adapter,
+    _Inout_ PDXGKP_VIDPN VidPn)
+{
+    ULONG Used = Adapter->SeatSourceMask, Moved = 0, Source;
+    SIZE_T Index, Console = 0;
+
+    PAGED_CODE();
+    C_ASSERT(DXGKP_MAX_PATHS <= 32);
+    C_ASSERT(RTL_NUMBER_OF(Adapter->SeatTargets) <= DXGKP_MAX_SOURCES);
+    ASSERT(VidPn->NumPaths <= DXGKP_MAX_PATHS);
+    if (Used == 0)
+        return;
+    for (Index = 0; Index < VidPn->NumPaths; Index++)
+    {
+        D3DKMDT_VIDPN_PRESENT_PATH Path = VidPn->Paths[Index];
+
+        Source = DxgkHotPlugWorkCoreSeatSource(Adapter->SeatTargets, Adapter->SeatSourceMask, Path.VidPnTargetId);
+        if (Source != MAXULONG && Source < VidPn->NumSources)
+        {
+            VidPn->Paths[Index].VidPnSourceId = Source;
+            continue;
+        }
+        RtlMoveMemory(&VidPn->Paths[Console + 1], &VidPn->Paths[Console], (Index - Console) * sizeof(Path));
+        VidPn->Paths[Console] = Path;
+        ASSERT(Path.VidPnSourceId < DXGKP_MAX_SOURCES);
+        if ((Used & (1UL << Path.VidPnSourceId)) != 0)
+            Moved |= 1UL << Console;
+        Used |= 1UL << Path.VidPnSourceId;
+        Console++;
+    }
+    for (Index = 0; Index < Console; Index++)
+    {
+        if ((Moved & (1UL << Index)) == 0)
+            continue;
+        for (Source = 0; Source < VidPn->NumSources && (Used & (1UL << Source)) != 0; Source++);
+        if (Source == VidPn->NumSources)
+            Source = 0;
+        VidPn->Paths[Index].VidPnSourceId = Source;
+        Used |= 1UL << Source;
+    }
+    for (Index = 0; Index < VidPn->NumPaths; Index++)
+        VidPn->Paths[Index].ImportanceOrdinal = (D3DKMDT_VIDPN_PRESENT_PATH_IMPORTANCE)DxgkHotPlugWorkCorePathImportance(Index);
 }
 
 /*
@@ -3873,6 +3922,7 @@ DxgkpSeedDefaultHotPlugPath(
         }
     }
     DxgkpKeepPathSources(Adapter, Old, VidPn, Snapshot);
+    DxgkpPinSeatPaths(Adapter, VidPn);
 
     if (Adapter->MiniportContext != NULL &&
         !Adapter->MiniportContext->IsDisplayOnlyDriver &&
@@ -4432,6 +4482,7 @@ DxgkpVidPnRebuildForHotPlugGeneration(
     KmdTransaction = TRUE;
     /* The transaction keeps the registry path of the adapter, which its removal frees */
     DxgkDisplayLoadOutputOrders(Adapter);
+    DxgkDisplayLoadSeatTargets(Adapter);
     (VOID)KeWaitForSingleObject(&Adapter->VidPnMutex, Executive, KernelMode, FALSE, NULL);
     OldVidPn = (D3DKMDT_HVIDPN)Adapter->VidPn;
     if (!DxgkVidPnReference(OldVidPn))
@@ -4464,7 +4515,8 @@ DxgkpVidPnRebuildForHotPlugGeneration(
     Status = DxgkpRecommendHotPlugCandidate(Adapter, CandidateObject, Snapshot,
                                             DxgkpFindUnchangedPath(Adapter, (PDXGKP_VIDPN)OldVidPn, CandidateObject, Snapshot->TargetId,
                                                                    Snapshot->ChildConnectSequence) != MAXULONG ||
-                                            DxgkpLoneOutputReturns(Adapter, (PDXGKP_VIDPN)OldVidPn, Snapshot));
+                                            DxgkpLoneOutputReturns(Adapter, (PDXGKP_VIDPN)OldVidPn, Snapshot) ||
+                                            Adapter->SeatSourceMask != 0);
     if (!NT_SUCCESS(Status))
         goto Cleanup;
     /* Only now, once the driver has had the empty topology it is entitled to
@@ -9180,6 +9232,31 @@ DxgkVidPnQueryMonitorPreferredMode(
     return *Width != 0;
 }
 
+/* The displays of the console come first, so with one of another seat there the desktop of the console is on none and keeps its size */
+static BOOLEAN
+DxgkpFirstPathIsOfSeat(
+    _In_ PDXGKRNL_ADAPTER Adapter,
+    _In_ PDXGKP_VIDPN VidPn)
+{
+    ULONG First;
+
+    if (VidPn->NumPaths == 0)
+        return FALSE;
+    First = VidPn->Paths[0].VidPnSourceId;
+    ASSERT(First != 0 || (Adapter->SeatSourceMask & 1) == 0 || Adapter->DisplayBridge == NULL);
+    return First < 32 && (Adapter->SeatSourceMask & (1UL << First)) != 0;
+}
+
+static BOOLEAN
+DxgkpDesktopIsOffPaths(
+    _In_ PDXGKRNL_ADAPTER Adapter,
+    _In_ PDXGKP_VIDPN VidPn,
+    _In_ D3DDDI_VIDEO_PRESENT_SOURCE_ID SourceId)
+{
+    return (SourceId == D3DDDI_ID_ALL || SourceId == 0) && DxgkpFirstPathIsOfSeat(Adapter, VidPn) &&
+           Adapter->CommittedWidth != 0 && Adapter->CommittedHeight != 0;
+}
+
 NTSTATUS
 DxgkVidPnQueryCurrentDisplayMode(
     _In_ PDXGKRNL_ADAPTER Adapter,
@@ -9228,6 +9305,13 @@ DxgkVidPnQueryCurrentDisplayMode(
             Path = &VidPn->Paths[Index];
             break;
         }
+    }
+    if (Path == NULL && DxgkpDesktopIsOffPaths(Adapter, VidPn, SourceId))
+    {
+        DxgkpInitializeDisplayMode(&CurrentMode->DisplayMode, Adapter->CommittedWidth, Adapter->CommittedHeight);
+        CurrentMode->DisplayMode.Format = D3DDDIFMT_A8R8G8B8;
+        Status = STATUS_SUCCESS;
+        goto Cleanup;
     }
     if (Path == NULL && !(Adapter->HeadlessDesktop && VidPn->NumPaths == 0 && SourceId == 0))
         goto Cleanup;
@@ -9764,7 +9848,8 @@ DxgkpEnsureDisplayModeCacheLocked(
     ULONG SourceId, TargetIndex;
     D3DKMDT_VIDPN_PRESENT_PATH_ROTATION_SUPPORT RotationSupport;
     SIZE_T SourceCount, SourceIndex, TargetModeIndex, EntryIndex, PathIndex = 0;
-    BOOLEAN Transaction = FALSE;
+    D3DKMDT_VIDPN_SOURCE_MODE DesktopMode;
+    BOOLEAN Transaction = FALSE, DesktopOffPaths;
     NTSTATUS Status;
 
     *OutCache = NULL;
@@ -9790,6 +9875,19 @@ DxgkpEnsureDisplayModeCacheLocked(
     Current = (PDXGKP_VIDPN)Adapter->VidPn;
     if (!DxgkVidPnReference((D3DKMDT_HVIDPN)Current))
         Current = NULL;
+    DesktopOffPaths = !OffDesktop && Current != NULL && DxgkpDesktopIsOffPaths(Adapter, Current, VidPnSourceId);
+    RtlZeroMemory(&DesktopMode, sizeof(DesktopMode));
+    if (DesktopOffPaths)
+    {
+        DesktopMode.Type = D3DKMDT_RMT_GRAPHICS;
+        DesktopMode.Format.Graphics.PrimSurfSize.cx = Adapter->CommittedWidth;
+        DesktopMode.Format.Graphics.PrimSurfSize.cy = Adapter->CommittedHeight;
+        DesktopMode.Format.Graphics.VisibleRegionSize = DesktopMode.Format.Graphics.PrimSurfSize;
+        DesktopMode.Format.Graphics.Stride = Adapter->CommittedWidth * 4;
+        DesktopMode.Format.Graphics.PixelFormat = D3DDDIFMT_A8R8G8B8;
+        DesktopMode.Format.Graphics.ColorBasis = D3DKMDT_CB_SRGB;
+        DesktopMode.Format.Graphics.PixelValueAccessMode = D3DKMDT_PVAM_DIRECT;
+    }
     KeReleaseMutex(&Adapter->VidPnMutex, FALSE);
     if (OffDesktop)
     {
@@ -9801,7 +9899,7 @@ DxgkpEnsureDisplayModeCacheLocked(
         DxgkVidPnDestroy((D3DKMDT_HVIDPN)Current);
         Current = Extended;
     }
-    if (Current != NULL && Current->NumPaths == 0 && Adapter->HeadlessDesktop)
+    if (DesktopOffPaths || (Current != NULL && Current->NumPaths == 0 && Adapter->HeadlessDesktop))
     {
         D3DKMDT_VIDEO_SIGNAL_INFO Timing;
 
@@ -9811,7 +9909,11 @@ DxgkpEnsureDisplayModeCacheLocked(
             goto Cleanup;
         }
         Sources = Current->SourceModeSets[0];
-        if (Sources != NULL)
+        if (DesktopOffPaths)
+        {
+            PinnedSource = &DesktopMode;
+        }
+        else if (Sources != NULL)
         {
             for (SourceIndex = 0; SourceIndex < Sources->NumModes; ++SourceIndex)
                 if (Sources->Modes[SourceIndex].Id == Sources->PinnedModeId)
@@ -9869,7 +9971,7 @@ DxgkpEnsureDisplayModeCacheLocked(
     Cache->TargetId = Current->Paths[PathIndex].VidPnTargetId;
     if (OffDesktop)
         Slot = &Adapter->OffDesktopModeCaches[SourceId];
-    else if (PathIndex != 0)
+    else if (PathIndex != 0 || DxgkpFirstPathIsOfSeat(Adapter, Current))
         Slot = &Adapter->SourceModeCaches[SourceId];
     Sources = Current->SourceModeSets[SourceId];
     Targets = Current->TargetModeSets[TargetIndex];
@@ -10423,7 +10525,8 @@ DxgkVidPnSetVideoMode(
             break;
     }
     if (Current == NULL || PathIndex == Current->NumPaths ||
-        Current->Paths[PathIndex].VidPnTargetId != Cache->TargetId || (PathIndex == 0) != DesktopSource)
+        Current->Paths[PathIndex].VidPnTargetId != Cache->TargetId ||
+        (PathIndex == 0 && !DxgkpFirstPathIsOfSeat(Adapter, Current)) != DesktopSource)
     {
         Status = STATUS_RETRY;
         goto Cleanup;
@@ -10480,7 +10583,7 @@ DxgkVidPnSetVideoMode(
         }
     }
     Status = DxgkpDisplayCommitVidPnCandidateWithTarget(Adapter, (D3DKMDT_HVIDPN)Candidate,
-                                                         DesktopSource ? &Entry->Target : &OldTarget, &Result);
+                                                         PathIndex == 0 ? &Entry->Target : &OldTarget, &Result);
     if (NT_SUCCESS(Status) && (!Result.VidPnCommitted || Result.CommittedWidth != NewWidth || Result.CommittedHeight != NewHeight))
         Status = STATUS_GRAPHICS_VIDPN_MODALITY_NOT_SUPPORTED;
     if (NT_SUCCESS(Status) && !DesktopSource)
