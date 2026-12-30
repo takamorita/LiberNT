@@ -5411,6 +5411,17 @@ DxgkpPresentSourceRects(
     }
     ASSERT(!SharedSurface.HeadlessDesktop);
 
+    /* The snapshot holds off every commit, so the size stays that of the source until it is released */
+    if (VidPnSourceId != 0 && Adapter->MiniportContext->IsDisplayOnlyDriver)
+    {
+        ASSERT(Source != NULL);
+        if (!DxgkVidPnGetCommittedSourceSize(Adapter, VidPnSourceId, &SharedSurface.CommittedWidth, &SharedSurface.CommittedHeight))
+        {
+            Status = STATUS_DEVICE_NOT_READY;
+            goto Cleanup;
+        }
+    }
+
     if (Count > DXGK_DIRTY_RECT_SLOTS)
     {
         /* Never drop damage: an oversized batch degrades to one union rect */
@@ -7998,7 +8009,8 @@ DxgkpSourceDisplayControl(
             if (!Live)
                 return STATUS_DEVICE_NOT_READY;
             /* The desktop source of an adapter that does not host the desktop scans out what GDI drew, as the bridge does */
-            if (!DxgkIsDisplayAdapter(Adapter) && Display->VidPnSourceId == 0)
+            if (DxgkHotPlugWorkCoreSourcePresentsGdi(Display->VidPnSourceId, Adapter->MiniportContext->IsDisplayOnlyDriver,
+                                                     DxgkIsDisplayAdapter(Adapter)))
             {
                 if ((Input->Flags & DXGK_PRESENT_DIRTY_FLUSH) == 0)
                     return STATUS_SUCCESS;
@@ -8474,10 +8486,12 @@ DxgkpSourceDisplayRegisterAll(
     NTSTATUS Status;
 
     PAGED_CODE();
-    /* TODO: further sources of a display-only adapter */
-    if (Adapter->MiniportContext == NULL || Adapter->MiniportContext->IsDisplayOnlyDriver)
+    if (Adapter->MiniportContext == NULL)
         return;
     HostsDesktop = DxgkIsDisplayAdapter(Adapter);
+    /* TODO: sources of a display-only adapter that does not host the desktop */
+    if (!DxgkHotPlugWorkCoreRegistersSourceDisplays(Adapter->MiniportContext->IsDisplayOnlyDriver, HostsDesktop))
+        return;
     (VOID)KeWaitForSingleObject(&g_SourceDisplayTableMutex, Executive, KernelMode, FALSE, NULL);
     for (SourceId = 0; SourceId < Adapter->NumberOfVideoPresentSources && SourceId < DXGKRNL_MAX_SOURCE_PRIMARIES; SourceId++)
     {
