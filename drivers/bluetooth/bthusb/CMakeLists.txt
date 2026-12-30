@@ -10,6 +10,7 @@ include_directories(${LIBERNT_SOURCE_DIR}/sdk/lib/drivers/rtkbtfw)
 list(APPEND SOURCE
     bthusb.c
     intel.c
+    mediatek.c
     usb.c
     bthusb.h)
 

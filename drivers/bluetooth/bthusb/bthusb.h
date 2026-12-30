@@ -95,6 +95,7 @@ typedef struct _BTHUSB_DEVICE
     KEVENT EventArrived;
     BOOLEAN Ready;
 
+    BOOLEAN MediaTek;
     BOOLEAN IntelBootloader;
     BOOLEAN IntelDownloadComplete;
     BOOLEAN IntelBootComplete;
@@ -127,6 +128,23 @@ BthUsbStartReads(
     _In_ PBTHUSB_DEVICE Dev);
 
 EVT_WDF_WORKITEM BthUsbRecoverReads;
+
+NTSTATUS
+BthUsbReadFirmware(
+    _In_ PCWSTR Name,
+    _Outptr_result_bytebuffer_(*Length) PUCHAR *Buffer,
+    _Out_ PULONG Length);
+
+/* The host controller driver can report all of the requested bytes when a device returned none */
+NTSTATUS
+BthUsbControl(
+    _In_ PBTHUSB_DEVICE Dev,
+    _In_ UCHAR RequestType,
+    _In_ UCHAR Request,
+    _In_ USHORT Value,
+    _In_ USHORT Index,
+    _Inout_updates_bytes_(Length) PVOID Buffer,
+    _In_ USHORT Length);
 
 VOID
 BthUsbStopIo(

@@ -6,6 +6,7 @@
  */
 
 #include "bthusb.h"
+#include "mediatek.h"
 
 #define NDEBUG
 #include <debug.h>
@@ -52,6 +53,41 @@ BthUsbSubmitUrbSync(
         Status = IoStatus.Status;
     }
     return Status;
+}
+
+NTSTATUS
+BthUsbControl(
+    _In_ PBTHUSB_DEVICE Dev,
+    _In_ UCHAR RequestType,
+    _In_ UCHAR Request,
+    _In_ USHORT Value,
+    _In_ USHORT Index,
+    _Inout_updates_bytes_(Length) PVOID Buffer,
+    _In_ USHORT Length)
+{
+    PUCHAR Setup;
+    URB Urb;
+
+    if (Dev->Stopping)
+        return STATUS_CANCELLED;
+    RtlZeroMemory(&Urb, sizeof(Urb));
+    Urb.UrbHeader.Length = sizeof(Urb.UrbControlTransfer);
+    Urb.UrbHeader.Function = URB_FUNCTION_CONTROL_TRANSFER;
+    Urb.UrbControlTransfer.TransferFlags = USBD_DEFAULT_PIPE_TRANSFER;
+    if (RequestType & 0x80)
+        Urb.UrbControlTransfer.TransferFlags |= USBD_TRANSFER_DIRECTION_IN | USBD_SHORT_TRANSFER_OK;
+    Urb.UrbControlTransfer.TransferBuffer = Buffer;
+    Urb.UrbControlTransfer.TransferBufferLength = Length;
+    Setup = Urb.UrbControlTransfer.SetupPacket;
+    Setup[0] = RequestType;
+    Setup[1] = Request;
+    Setup[2] = (UCHAR)Value;
+    Setup[3] = (UCHAR)(Value >> 8);
+    Setup[4] = (UCHAR)Index;
+    Setup[5] = (UCHAR)(Index >> 8);
+    Setup[6] = (UCHAR)Length;
+    Setup[7] = (UCHAR)(Length >> 8);
+    return BthUsbSubmitUrbSync(Dev, &Urb);
 }
 
 static
@@ -233,6 +269,8 @@ BthUsbQueuePacket(
     PBTHUSB_PACKET Packet;
 
     if (Kind == BthUsbRxAcl && !Dev->Ready)
+        return;
+    if (Kind == BthUsbRxEvent && Dev->MediaTek && BthUsbMediaTekPrivateEvent(Data, Length))
         return;
     if (Stream->Count >= BTHUSB_MAX_QUEUED_PACKETS)
     {
