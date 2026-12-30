@@ -28,6 +28,54 @@ BthUsbNowMs(VOID)
 }
 
 NTSTATUS
+BthUsbReadFirmware(
+    _In_ PCWSTR Name,
+    _Outptr_result_bytebuffer_(*Length) PUCHAR *Buffer,
+    _Out_ PULONG Length)
+{
+    UNICODE_STRING Path;
+    OBJECT_ATTRIBUTES Attributes;
+    IO_STATUS_BLOCK IoStatus;
+    FILE_STANDARD_INFORMATION Info;
+    HANDLE File;
+    NTSTATUS Status;
+
+    *Buffer = NULL;
+    *Length = 0;
+    RtlInitUnicodeString(&Path, Name);
+    InitializeObjectAttributes(&Attributes, &Path, OBJ_CASE_INSENSITIVE | OBJ_KERNEL_HANDLE, NULL, NULL);
+    Status = ZwCreateFile(&File, GENERIC_READ | SYNCHRONIZE, &Attributes, &IoStatus, NULL,
+                          FILE_ATTRIBUTE_NORMAL, FILE_SHARE_READ, FILE_OPEN,
+                          FILE_SYNCHRONOUS_IO_NONALERT | FILE_NON_DIRECTORY_FILE, NULL, 0);
+    if (!NT_SUCCESS(Status))
+    {
+        DPRINT1("BTHUSB: firmware %wZ could not be opened: 0x%08lx\n", &Path, Status);
+        return Status;
+    }
+    Status = ZwQueryInformationFile(File, &IoStatus, &Info, sizeof(Info), FileStandardInformation);
+    if (NT_SUCCESS(Status) && (Info.EndOfFile.QuadPart <= 0 || Info.EndOfFile.QuadPart > 16 * 1024 * 1024))
+        Status = STATUS_INVALID_IMAGE_FORMAT;
+    if (NT_SUCCESS(Status))
+    {
+        *Length = (ULONG)Info.EndOfFile.QuadPart;
+        *Buffer = ExAllocatePoolWithTag(PagedPool, *Length, BTHUSB_TAG);
+        if (!*Buffer) Status = STATUS_INSUFFICIENT_RESOURCES;
+    }
+    if (NT_SUCCESS(Status))
+    {
+        Status = ZwReadFile(File, NULL, NULL, NULL, &IoStatus, *Buffer, *Length, NULL, NULL);
+        if (NT_SUCCESS(Status) && IoStatus.Information != *Length) Status = STATUS_END_OF_FILE;
+    }
+    ZwClose(File);
+    if (!NT_SUCCESS(Status) && *Buffer)
+    {
+        ExFreePoolWithTag(*Buffer, BTHUSB_TAG);
+        *Buffer = NULL;
+    }
+    return Status;
+}
+
+NTSTATUS
 NTAPI
 BthUsbHciCommand(
     _In_ PVOID Context,
@@ -268,7 +316,7 @@ BthUsbEvtD0Entry(
     NTSTATUS Status;
 
     UNREFERENCED_PARAMETER(PreviousState);
-    Dev->IntelBootloader = Dev->VendorId == 0x8087 && Dev->ProductId == 0x0033;
+    Dev->IntelBootloader = BthUsbIntelHasBootloader(Dev->VendorId, Dev->ProductId);
     Dev->IntelDownloadComplete = FALSE;
     Dev->IntelBootComplete = FALSE;
     Dev->IntelDownloadStatus = STATUS_DEVICE_NOT_READY;

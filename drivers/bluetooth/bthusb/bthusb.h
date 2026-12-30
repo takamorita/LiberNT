@@ -138,6 +138,12 @@ BthUsbStartReads(
 
 EVT_WDF_WORKITEM BthUsbRecoverReads;
 
+NTSTATUS
+BthUsbReadFirmware(
+    _In_ PCWSTR Name,
+    _Outptr_result_bytebuffer_(*Length) PUCHAR *Buffer,
+    _Out_ PULONG Length);
+
 VOID
 BthUsbStopIo(
     _In_ PBTHUSB_DEVICE Dev);
