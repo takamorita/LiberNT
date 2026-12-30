@@ -1248,6 +1248,12 @@ Fdo_EnumerateCodec(
         description.CodecIds.SubsysId = subsysId;
         description.CodecIds.RevId = (revId >> 8) & 0xFFFF;
 
+        if (description.CodecIds.IsGraphicsCodec &&
+            (description.CodecIds.FuncId == AC_GRP_AUDIO_FUNCTION ||
+             fdoCtx->GraphicsCodecIds.FuncId != AC_GRP_AUDIO_FUNCTION)) {
+            RtlCopyMemory(&fdoCtx->GraphicsCodecIds, &description.CodecIds, sizeof(description.CodecIds));
+        }
+
         //
         // Call the framework to add this child to the childlist. This call
         // will internaly call our DescriptionCompare callback to check

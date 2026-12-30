@@ -9,24 +9,6 @@ typedef struct _CODEC_UNSOLICITED_CALLBACK {
     PHDAUDIO_UNSOLICITED_RESPONSE_CALLBACK Routine;
 } CODEC_UNSOLICITED_CALLBACK, *PCODEC_UNSOLICIT_CALLBACK;
 
-typedef struct _CODEC_IDS {
-    UINT32 CodecAddress;
-    BOOL IsGraphicsCodec;
-
-    UINT8 FunctionGroupStartNode;
-
-    UINT16 CtlrDevId;
-    UINT16 CtlrVenId;
-
-    BOOL IsDSP;
-
-    UINT16 FuncId;
-    UINT16 VenId;
-    UINT16 DevId;
-    UINT32 SubsysId;
-    UINT16 RevId;
-} CODEC_IDS, * PCODEC_IDS;
-
 typedef struct _PDO_IDENTIFICATION_DESCRIPTION
 {
     WDF_CHILD_IDENTIFICATION_DESCRIPTION_HEADER Header; // should contain this header
