@@ -613,8 +613,10 @@ WinMain(
     }
     else
     {
-        HANDLE hThread = CreateThread(NULL, 0, WaitForBootDeviceInstallThread, WLSession, 0, NULL);
+        HANDLE hThread;
 
+        RestartDesktopCompositor(WLSession);
+        hThread = CreateThread(NULL, 0, WaitForBootDeviceInstallThread, WLSession, 0, NULL);
         if (hThread != NULL)
             CloseHandle(hThread);
         else
