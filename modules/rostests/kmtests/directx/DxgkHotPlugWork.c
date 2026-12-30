@@ -178,12 +178,20 @@ static VOID DxgkHotPlugWorkTestDisplayOnlySources(VOID)
 
 static VOID DxgkHotPlugWorkTestSeatSources(VOID)
 {
-    ok_bool_true(DxgkHotPlugWorkCoreSessionMayUseSource(0, 0, 1), "a source without a seat goes to the first session");
-    ok_bool_true(DxgkHotPlugWorkCoreSessionMayUseSource(0, 1, 1), "a source without a seat serves the console");
-    ok_bool_false(DxgkHotPlugWorkCoreSessionMayUseSource(0, 1, 2), "a source without a seat serves no other session");
-    ok_bool_false(DxgkHotPlugWorkCoreSessionMayUseSource(2, 0, 1), "the first session leaves the source of a seat alone");
-    ok_bool_false(DxgkHotPlugWorkCoreSessionMayUseSource(2, 1, 1), "the console leaves the source of a seat alone");
-    ok_bool_true(DxgkHotPlugWorkCoreSessionMayUseSource(2, 1, 2), "a session off the console may use the source of a seat");
+    static const ULONG Targets[32] = { 7, 8, 9, 8 };
+
+    ok_bool_true(DxgkHotPlugWorkCoreSessionMayUseSource(0, 0, 0, 1), "a source without a seat goes to the first session");
+    ok_bool_true(DxgkHotPlugWorkCoreSessionMayUseSource(0, 0, 1, 1), "a source without a seat serves the console");
+    ok_bool_false(DxgkHotPlugWorkCoreSessionMayUseSource(0, 2, 1, 2), "a source without a seat serves no other session");
+    ok_bool_false(DxgkHotPlugWorkCoreSessionMayUseSource(2, 2, 0, 1), "the first session leaves the source of a seat alone");
+    ok_bool_false(DxgkHotPlugWorkCoreSessionMayUseSource(2, 2, 1, 1), "the console leaves the source of a seat alone");
+    ok_bool_true(DxgkHotPlugWorkCoreSessionMayUseSource(2, 2, 1, 2), "the session of a seat may use its source");
+    ok_bool_false(DxgkHotPlugWorkCoreSessionMayUseSource(2, 3, 1, 2), "the session of another seat may not");
+    ok_bool_false(DxgkHotPlugWorkCoreSessionMayUseSource(2, 0, 1, 2), "a session without a seat may not");
+    ok_eq_ulong(DxgkHotPlugWorkCoreSeatSource(Targets, 0xe, 8), 1);
+    ok_eq_ulong(DxgkHotPlugWorkCoreSeatSource(Targets, 0xc, 8), 3);
+    ok_eq_ulong(DxgkHotPlugWorkCoreSeatSource(Targets, 0xe, 7), MAXULONG);
+    ok_eq_ulong(DxgkHotPlugWorkCoreSeatSource(Targets, 0, 8), MAXULONG);
 }
 
 static VOID DxgkHotPlugWorkTestDisplayChangeNotice(VOID)
