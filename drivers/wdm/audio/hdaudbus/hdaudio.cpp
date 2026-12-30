@@ -620,7 +620,7 @@ HDA_AllocateDmaBufferWithNotification(
 		halfSize = (UINT32)min(RequestedBufferSize / 2, (SIZE_T)maxHalf);
 		halfSize = min((halfSize + align - 1) / align * align, maxHalf);
 		bufferSize = halfSize * 2;
-		allocOffset = PAGE_SIZE - (halfSize % PAGE_SIZE);
+		allocOffset = (PAGE_SIZE - (halfSize % PAGE_SIZE)) % PAGE_SIZE;
 	}
 	UINT32 allocSize = bufferSize + allocOffset;
 
