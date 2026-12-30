@@ -130,6 +130,8 @@ host_c_test(NAME dxgkrnl.dependent_engine_reset SOURCE t_dependent_engine_reset.
 host_c_test(NAME dxgkrnl.reset_suffix_terminal SOURCE t_reset_suffix_terminal.c COMPONENT dxgkrnl)
 host_c_test(NAME dxgkrnl.softgpu_acpi_panel SOURCE t_softgpu_acpi_panel.c COMPONENT softgpu)
 host_c_test(NAME dxgkrnl.tegradc SOURCE t_tegradc.c COMPONENT softgpu)
+host_c_test(NAME dxgkrnl.viogpu_outputs SOURCE t_viogpu_outputs.c COMPONENT softgpu
+            INCLUDES ${LIBERNT_HOST_SOURCE_ROOT}/sdk/lib/drivers/virtio)
 host_c_test(NAME dxgkrnl.hung_device_fences SOURCE t_hung_device_fences.c COMPONENT dxgkrnl
             SOURCES ${LIBERNT_HOST_SOURCE_ROOT}/drivers/directx/dxgkrnl/sync.c
                     ${LIBERNT_HOST_SOURCE_ROOT}/drivers/directx/dxgkrnl/sync_wait_core.c
