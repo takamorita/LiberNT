@@ -11,14 +11,52 @@
 #define NDEBUG
 #include <debug.h>
 
+#define INTEL_RSA_PAYLOAD           644
+#define INTEL_ECDSA_PAYLOAD         964
+#define INTEL_LEGACY_BOOTLOADER     0x06
+#define INTEL_LEGACY_OPERATIONAL    0x23
+
 typedef struct _BTHUSB_INTEL_VERSION
 {
+    /* Controllers before the TLV version format: file names, RSA only firmware */
+    BOOLEAN Legacy;
+    UCHAR Variant;
+    UCHAR Revision;
+    UCHAR FirmwareRevision;
+    USHORT DeviceRevision;
     ULONG CnviTop;
     ULONG CnvrTop;
     ULONG CnviBt;
     UCHAR ImageType;
     UCHAR SecureEngine;
 } BTHUSB_INTEL_VERSION;
+
+/* These start in a bootloader and have no Bluetooth until a firmware is sent */
+static const USHORT IntelBootloaderProducts[] =
+{
+    0x0025, /* 9260 */
+    0x0026, /* AX201 */
+    0x0029, /* AX200 */
+    0x0032, /* AX210 */
+    0x0033, /* AX211 */
+    0x0035,
+    0x0036, /* BE200 */
+    0x0a2b, /* 8260, 8265 */
+    0x0aaa, /* 9462, 9560 */
+};
+
+BOOLEAN
+BthUsbIntelHasBootloader(USHORT VendorId, USHORT ProductId)
+{
+    ULONG Index;
+
+    if (VendorId != 0x8087) return FALSE;
+    for (Index = 0; Index < RTL_NUMBER_OF(IntelBootloaderProducts); Index++)
+    {
+        if (IntelBootloaderProducts[Index] == ProductId) return TRUE;
+    }
+    return FALSE;
+}
 
 static ULONG
 BthUsbIntelGet32(const UCHAR *Data)
@@ -76,14 +114,62 @@ BthUsbIntelParseVersion(const UCHAR *Data, ULONG Length, BTHUSB_INTEL_VERSION *V
         }
         Offset += Size;
     }
+    /* 9260 to AX201 answer in this format once they run, but their files are named after the legacy one */
+    if ((Seen & 4) && ((Version->CnviBt >> 8) & 0xff) == 0x37 &&
+        ((Version->CnviBt >> 16) & 0x3f) >= 0x11 && ((Version->CnviBt >> 16) & 0x3f) <= 0x14)
+    {
+        Version->Legacy = TRUE;
+        return STATUS_SUCCESS;
+    }
     if ((Seen & 15) != 15 || (Version->ImageType == 1 && !(Seen & 16)))
         return STATUS_DEVICE_DATA_ERROR;
     if (((Version->CnviBt >> 8) & 0xff) != 0x37 ||
         (((Version->CnviBt >> 16) & 0x3f) != 0x17 &&
          ((Version->CnviBt >> 16) & 0x3f) != 0x18 &&
-         ((Version->CnviBt >> 16) & 0x3f) != 0x19) ||
+         ((Version->CnviBt >> 16) & 0x3f) != 0x19 &&
+         ((Version->CnviBt >> 16) & 0x3f) != 0x1b &&
+         ((Version->CnviBt >> 16) & 0x3f) != 0x1c) ||
         (Version->ImageType != 1 && Version->ImageType != 3) || Version->SecureEngine > 1)
         return STATUS_NOT_SUPPORTED;
+    return STATUS_SUCCESS;
+}
+
+static NTSTATUS
+BthUsbIntelParseLegacyVersion(const UCHAR *Data, ULONG Length, BTHUSB_INTEL_VERSION *Version)
+{
+    RtlZeroMemory(Version, sizeof(*Version));
+    if (Length != 10 || Data[0] || Data[1] != 0x37) return STATUS_DEVICE_DATA_ERROR;
+    Version->Legacy = TRUE;
+    Version->Variant = Data[2];
+    Version->Revision = Data[3];
+    Version->FirmwareRevision = Data[5];
+    if (Version->Variant != 0x0b && Version->Variant != 0x0c &&
+        (Version->Variant < 0x11 || Version->Variant > 0x14))
+    {
+        return STATUS_NOT_SUPPORTED;
+    }
+    if (Data[4] == INTEL_LEGACY_BOOTLOADER)
+        Version->ImageType = 1;
+    else if (Data[4] == INTEL_LEGACY_OPERATIONAL)
+        Version->ImageType = 3;
+    else
+        return STATUS_NOT_SUPPORTED;
+    return STATUS_SUCCESS;
+}
+
+static NTSTATUS
+BthUsbIntelReadBootParameters(PBTHUSB_DEVICE Dev, BTHUSB_INTEL_VERSION *Version)
+{
+    UCHAR Result[23];
+    ULONG Length;
+    NTSTATUS Status;
+
+    Status = BthUsbHciCommand(Dev, 0xfc0d, NULL, 0, Result, sizeof(Result), &Length);
+    if (!NT_SUCCESS(Status)) return Status;
+    if (Length < 22) return STATUS_DEVICE_DATA_ERROR;
+    /* The download below needs an answer to every fragment */
+    if (Result[21]) return STATUS_NOT_SUPPORTED;
+    Version->DeviceRevision = (USHORT)(Result[4] | (Result[5] << 8));
     return STATUS_SUCCESS;
 }
 
@@ -96,67 +182,61 @@ BthUsbIntelReadVersion(PBTHUSB_DEVICE Dev, BTHUSB_INTEL_VERSION *Version)
 
     Status = BthUsbHciCommand(Dev, 0xfc05, &Parameter, 1, Result, sizeof(Result), &Length);
     if (!NT_SUCCESS(Status)) return Status;
-    return BthUsbIntelParseVersion(Result, Length, Version);
+    /* Older controllers ignore the parameter and answer in their fixed format */
+    if (Length == 10 && Result[1] == 0x37)
+        return BthUsbIntelParseLegacyVersion(Result, Length, Version);
+    Status = BthUsbIntelParseVersion(Result, Length, Version);
+    if (!NT_SUCCESS(Status) || !Version->Legacy) return Status;
+    Status = BthUsbHciCommand(Dev, 0xfc05, NULL, 0, Result, sizeof(Result), &Length);
+    if (!NT_SUCCESS(Status)) return Status;
+    return BthUsbIntelParseLegacyVersion(Result, Length, Version);
+}
+
+/* Several radio modules share one firmware, which is stored under the name of the first of them */
+static USHORT
+BthUsbIntelRadioName(USHORT Controller, USHORT Radio)
+{
+    if (Controller != 0x0040 && Controller != 0x1040) return Radio;
+    if (Radio == 0x4150 || Radio == 0x1050) return 0x0041;
+    if (Radio == 0x2120) return 0x1020;
+    return Radio;
 }
 
 static NTSTATUS
 BthUsbIntelReadFile(const BTHUSB_INTEL_VERSION *Version, PCWSTR Suffix, PUCHAR *Buffer, PULONG Length)
 {
     WCHAR Name[128];
-    UNICODE_STRING Path;
-    OBJECT_ATTRIBUTES Attributes;
-    IO_STATUS_BLOCK IoStatus;
-    FILE_STANDARD_INFORMATION Info;
-    HANDLE File;
     NTSTATUS Status;
 
     *Buffer = NULL;
     *Length = 0;
-    Status = RtlStringCbPrintfW(Name, sizeof(Name), L"\\SystemRoot\\System32\\drivers\\intel\\ibt-%04x-%04x.%s",
-                               BthUsbIntelNamePart(Version->CnviTop), BthUsbIntelNamePart(Version->CnvrTop), Suffix);
+    if (!Version->Legacy)
+        Status = RtlStringCbPrintfW(Name, sizeof(Name), L"\\SystemRoot\\System32\\drivers\\intel\\ibt-%04x-%04x.%s",
+                                   BthUsbIntelNamePart(Version->CnviTop),
+                                   BthUsbIntelRadioName(BthUsbIntelNamePart(Version->CnviTop),
+                                                        BthUsbIntelNamePart(Version->CnvrTop)), Suffix);
+    else if (Version->Variant == 0x13)
+        Status = RtlStringCbPrintfW(Name, sizeof(Name), L"\\SystemRoot\\System32\\drivers\\intel\\ibt-%u-0-4.%s",
+                                   Version->Variant, Suffix);
+    else if (Version->Variant <= 0x0c)
+        Status = RtlStringCbPrintfW(Name, sizeof(Name), L"\\SystemRoot\\System32\\drivers\\intel\\ibt-%u-%u.%s",
+                                   Version->Variant, Version->DeviceRevision, Suffix);
+    else
+        Status = RtlStringCbPrintfW(Name, sizeof(Name), L"\\SystemRoot\\System32\\drivers\\intel\\ibt-%u-%u-%u.%s",
+                                   Version->Variant, Version->Revision, Version->FirmwareRevision, Suffix);
     if (!NT_SUCCESS(Status)) return Status;
-    RtlInitUnicodeString(&Path, Name);
-    InitializeObjectAttributes(&Attributes, &Path, OBJ_CASE_INSENSITIVE | OBJ_KERNEL_HANDLE, NULL, NULL);
-    Status = ZwCreateFile(&File, GENERIC_READ | SYNCHRONIZE, &Attributes, &IoStatus, NULL,
-                          FILE_ATTRIBUTE_NORMAL, FILE_SHARE_READ, FILE_OPEN,
-                          FILE_SYNCHRONOUS_IO_NONALERT | FILE_NON_DIRECTORY_FILE, NULL, 0);
-    if (!NT_SUCCESS(Status))
-    {
-        DPRINT1("BTHUSB: Intel firmware %wZ could not be opened: 0x%08lx\n", &Path, Status);
-        return Status;
-    }
-    Status = ZwQueryInformationFile(File, &IoStatus, &Info, sizeof(Info), FileStandardInformation);
-    if (NT_SUCCESS(Status) && (Info.EndOfFile.QuadPart <= 0 || Info.EndOfFile.QuadPart > 16 * 1024 * 1024))
-        Status = STATUS_INVALID_IMAGE_FORMAT;
-    if (NT_SUCCESS(Status))
-    {
-        *Length = (ULONG)Info.EndOfFile.QuadPart;
-        *Buffer = ExAllocatePoolWithTag(PagedPool, *Length, BTHUSB_TAG);
-        if (!*Buffer) Status = STATUS_INSUFFICIENT_RESOURCES;
-    }
-    if (NT_SUCCESS(Status))
-    {
-        Status = ZwReadFile(File, NULL, NULL, NULL, &IoStatus, *Buffer, *Length, NULL, NULL);
-        if (NT_SUCCESS(Status) && IoStatus.Information != *Length) Status = STATUS_END_OF_FILE;
-    }
-    ZwClose(File);
-    if (!NT_SUCCESS(Status) && *Buffer)
-    {
-        ExFreePoolWithTag(*Buffer, BTHUSB_TAG);
-        *Buffer = NULL;
-    }
-    return Status;
+    return BthUsbReadFirmware(Name, Buffer, Length);
 }
 
 static NTSTATUS
-BthUsbIntelValidateFirmware(const UCHAR *Data, ULONG Length, PULONG BootAddress)
+BthUsbIntelValidateFirmware(const UCHAR *Data, ULONG Length, BOOLEAN Legacy, PULONG BootAddress)
 {
-    ULONG Offset = 964;
+    ULONG Offset = Legacy ? INTEL_RSA_PAYLOAD : INTEL_ECDSA_PAYLOAD;
     BOOLEAN Found = FALSE;
 
     *BootAddress = 0;
     if (Length <= Offset || Data[0] != 6 || BthUsbIntelGet32(Data + 8) != 0x10000 ||
-        Data[644] != 6 || BthUsbIntelGet32(Data + 652) != 0x20000 || (Length - Offset) % 4)
+        (!Legacy && (Data[644] != 6 || BthUsbIntelGet32(Data + 652) != 0x20000)) || (Length - Offset) % 4)
         return STATUS_INVALID_IMAGE_FORMAT;
     while (Offset < Length)
     {
@@ -272,9 +352,14 @@ BthUsbIntelInitialize(PBTHUSB_DEVICE Dev)
         BthUsbIntelSetOperational(Dev);
         return STATUS_SUCCESS;
     }
+    if (Version.Legacy && Version.Variant <= 0x0c)
+    {
+        Status = BthUsbIntelReadBootParameters(Dev, &Version);
+        if (!NT_SUCCESS(Status)) return Status;
+    }
     Status = BthUsbIntelReadFile(&Version, L"sfi", &Firmware, &Length);
     if (!NT_SUCCESS(Status)) return Status;
-    Status = BthUsbIntelValidateFirmware(Firmware, Length, &BootAddress);
+    Status = BthUsbIntelValidateFirmware(Firmware, Length, Version.Legacy, &BootAddress);
     if (!NT_SUCCESS(Status)) goto Done;
     Status = BthUsbIntelReadFile(&Version, L"ddc", &Ddc, &DdcLength);
     if (Status == STATUS_OBJECT_NAME_NOT_FOUND || Status == STATUS_OBJECT_PATH_NOT_FOUND)
@@ -301,7 +386,7 @@ BthUsbIntelInitialize(PBTHUSB_DEVICE Dev)
     if (!NT_SUCCESS(Status)) goto Done;
     Status = BthUsbIntelSecureSend(Dev, 2, Firmware + (Version.SecureEngine ? 868 : 388), Version.SecureEngine ? 96 : 256);
     if (!NT_SUCCESS(Status)) goto Done;
-    Offset = End = 964;
+    Offset = End = Version.Legacy ? INTEL_RSA_PAYLOAD : INTEL_ECDSA_PAYLOAD;
     while (End < Length)
     {
         End += 3 + (ULONG)Firmware[End + 2];
