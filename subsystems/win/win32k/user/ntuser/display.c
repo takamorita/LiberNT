@@ -5458,10 +5458,10 @@ co_UserProcessDisplayConfigurationUpdate(VOID)
             continue;
         }
 
-        if (!bEventDevice &&
-            ModeInfo.VisScreenWidth == ppdev->pdmwDev->dmPelsWidth &&
-            ModeInfo.VisScreenHeight == ppdev->pdmwDev->dmPelsHeight &&
-            (ModeInfo.Frequency == 0 || ModeInfo.Frequency == ppdev->pdmwDev->dmDisplayFrequency))
+        if (!EngpDisplayTakesDriverMode(bEventDevice, PDEVOBJ_bIsScaled(ppdev),
+                                        ModeInfo.VisScreenWidth == ppdev->pdmwDev->dmPelsWidth &&
+                                        ModeInfo.VisScreenHeight == ppdev->pdmwDev->dmPelsHeight &&
+                                        (ModeInfo.Frequency == 0 || ModeInfo.Frequency == ppdev->pdmwDev->dmDisplayFrequency)))
         {
             PDEVOBJ_vRelease(ppdev);
             continue;
