@@ -153,6 +153,36 @@ Return Value:
         pDesc);
 }
 
+/*
+ * Forgets the codec before its context is freed. An unsolicited response can
+ * arrive at any time, and hda_dpc finds the codec through the FDO.
+ */
+static
+VOID
+NTAPI
+Bus_EvtPdoContextCleanup(
+    _In_ WDFOBJECT Object
+)
+{
+    PPDO_DEVICE_DATA pdoData = PdoGetData(Object);
+    PFDO_CONTEXT fdoCtx = pdoData->FdoContext;
+    UINT32 addr = pdoData->CodecIds.CodecAddress;
+
+    /* The context is empty when the device could not be created */
+    if (!fdoCtx || pdoData->CodecIds.IsDSP || addr >= HDA_MAX_CODECS)
+        return;
+
+    WdfInterruptAcquireLock(fdoCtx->Interrupt);
+    if (fdoCtx->codecs[addr] == pdoData)
+        fdoCtx->codecs[addr] = NULL;
+    WdfInterruptReleaseLock(fdoCtx->Interrupt);
+
+    /* hda_dpc drops the lock around a callback, but still uses the codec after it */
+    while (InterlockedCompareExchange(&pdoData->unsolitCallbacksRunning, 0, 0) != 0) {
+        YieldProcessor();
+    }
+}
+
 NTSTATUS
 Bus_CreatePdo(
     _In_ WDFDEVICE       Device,
@@ -460,6 +490,7 @@ Bus_CreatePdo(
     // All the state information private to the PDO will be tracked here.
     //
     WDF_OBJECT_ATTRIBUTES_INIT_CONTEXT_TYPE(&pdoAttributes, PDO_DEVICE_DATA);
+    pdoAttributes.EvtCleanupCallback = Bus_EvtPdoContextCleanup;
 
     status = WdfDeviceCreate(&DeviceInit, &pdoAttributes, &hChild);
     if (!NT_SUCCESS(status)) {
@@ -474,10 +505,13 @@ Bus_CreatePdo(
     pdoData->FdoContext = Desc->FdoContext;
     RtlCopyMemory(&pdoData->CodecIds, &Desc->CodecIds, sizeof(Desc->CodecIds));
 
-    if (!Desc->CodecIds.IsDSP &&
-        (!Desc->FdoContext->codecs[Desc->CodecIds.CodecAddress] ||
-         Desc->CodecIds.FuncId == AC_GRP_AUDIO_FUNCTION))
-        Desc->FdoContext->codecs[Desc->CodecIds.CodecAddress] = pdoData;
+    if (!Desc->CodecIds.IsDSP) {
+        WdfInterruptAcquireLock(Desc->FdoContext->Interrupt);
+        if (!Desc->FdoContext->codecs[Desc->CodecIds.CodecAddress] ||
+            Desc->CodecIds.FuncId == AC_GRP_AUDIO_FUNCTION)
+            Desc->FdoContext->codecs[Desc->CodecIds.CodecAddress] = pdoData;
+        WdfInterruptReleaseLock(Desc->FdoContext->Interrupt);
+    }
 
     //
     // Set some properties for the child device.
