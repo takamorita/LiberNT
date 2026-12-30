@@ -95,15 +95,17 @@ EjectGraphicsCodec(PFDO_CONTEXT fdoCtx) {
         return;
     }
 
-    if (!fdoCtx->codecs[fdoCtx->GraphicsCodecAddress])
+    fdoCtx->GraphicsCodecConnected = FALSE;
+    if (!(fdoCtx->enumeratedCodecMask & (1 << fdoCtx->GraphicsCodecAddress)))
         return;
 
-    fdoCtx->GraphicsCodecConnected = FALSE;
-    if (fdoCtx->enumeratedCodecMask & (1 << fdoCtx->GraphicsCodecAddress)) {
-        ASSERT(fdoCtx->numCodecs > 0);
-        fdoCtx->enumeratedCodecMask &= (UINT16)~(1 << fdoCtx->GraphicsCodecAddress);
-        fdoCtx->numCodecs -= 1;
-    }
+    ASSERT(fdoCtx->numCodecs > 0);
+    fdoCtx->enumeratedCodecMask &= (UINT16)~(1 << fdoCtx->GraphicsCodecAddress);
+    fdoCtx->numCodecs -= 1;
+
+    /* The function group could not be read, so no child was reported */
+    if (!fdoCtx->GraphicsCodecIds.IsGraphicsCodec)
+        return;
 
     PDO_IDENTIFICATION_DESCRIPTION description;//
     // Initialize the description with the information about the detected codec.
@@ -114,7 +116,7 @@ EjectGraphicsCodec(PFDO_CONTEXT fdoCtx) {
     );
 
     description.FdoContext = fdoCtx;
-    RtlCopyMemory(&description.CodecIds, &fdoCtx->codecs[fdoCtx->GraphicsCodecAddress]->CodecIds, sizeof(description.CodecIds));
+    RtlCopyMemory(&description.CodecIds, &fdoCtx->GraphicsCodecIds, sizeof(description.CodecIds));
 
     SklHdAudBusPrint(DEBUG_LEVEL_INFO, DBG_INIT,
         "Ejecting Gfx Codec\n");

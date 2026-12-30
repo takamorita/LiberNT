@@ -103,6 +103,24 @@ typedef struct _HDAC_RB {
     HDAC_CODEC_XFER xfer[HDA_MAX_CODECS];
 } HDAC_RB, *PHDAC_RB;
 
+typedef struct _CODEC_IDS {
+    UINT32 CodecAddress;
+    BOOL IsGraphicsCodec;
+
+    UINT8 FunctionGroupStartNode;
+
+    UINT16 CtlrDevId;
+    UINT16 CtlrVenId;
+
+    BOOL IsDSP;
+
+    UINT16 FuncId;
+    UINT16 VenId;
+    UINT16 DevId;
+    UINT32 SubsysId;
+    UINT16 RevId;
+} CODEC_IDS, * PCODEC_IDS;
+
 typedef struct _GRAPHICSWORKITEM_CONTEXT {
     struct _FDO_CONTEXT* FdoContext;
     UNICODE_STRING GPUDeviceSymlink;
@@ -161,7 +179,8 @@ typedef struct _FDO_CONTEXT
     UINT32 numStreams;
 
     PHDAC_STREAM streams;
-    struct _PDO_DEVICE_DATA* codecs[HDA_MAX_CODECS];
+    struct _PDO_DEVICE_DATA* codecs[HDA_MAX_CODECS]; // guarded by the interrupt lock
+    CODEC_IDS GraphicsCodecIds; // valid while the graphics codec is in enumeratedCodecMask
 
     PADSP_INTERRUPT_CALLBACK dspInterruptCallback;
     PVOID dspInterruptContext;
