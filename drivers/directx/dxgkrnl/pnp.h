@@ -76,6 +76,10 @@ typedef struct _DXGK_CHILD_PDO_EXTENSION
 
     ULONG64                 ConnectSequence;
 
+    /* One more than the ConnectSequence of the connection on which link training was given up.
+     * Guarded by ChildListLock. */
+    ULONG64                 LinkGivenUpSequence;
+
     /* Cached EDID blob (if obtained from DxgkDdiQueryDeviceDescriptor) */
     UCHAR                   Edid[128];
     BOOLEAN                 EdidValid;

@@ -228,6 +228,14 @@ DxgkpPublishChildConnection(
                 (VOID)DxgkHotPlugWorkCorePublishLocked(&Adapter->HotPlugGeneration);
             Changed = TRUE;
         }
+        else if (NewConnected && DxgkHotPlugWorkCoreLinkGivenUp(Child->LinkGivenUpSequence, Child->ConnectSequence))
+        {
+            /* The miniport offers the output again without having reported it gone */
+            Child->StateGeneration++;
+            Child->ConnectSequence = (ULONG64)DxgkHotPlugWorkCorePublishLocked(&Adapter->HotPlugGeneration);
+            Child->LinkGivenUpSequence = 0;
+            Changed = TRUE;
+        }
         break;
     }
     if (!ChildFound && RecordAbsentOutput)
