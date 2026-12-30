@@ -133,6 +133,8 @@ static VOID StartDesktop(ULONG Displays)
         Devices[i].bSourceOff = Devices[i].bSourceOnToJoin = Devices[i].bSourceLeftOn = Devices[i].bMonitorSeen = FALSE;
         Devices[i].sizlStart.cx = Devices[i].sizlStart.cy = 0;
         Devices[i].ulStartFrequency = 0;
+        Devices[i].sizlUnplugged.cx = Devices[i].sizlUnplugged.cy = 0;
+        Devices[i].ulUnpluggedFrequency = 0;
         Pdevs[i].cPdevRefs = 1;
         Pdevs[i].pGraphicsDevice = &Devices[i];
         if (i >= Displays)
