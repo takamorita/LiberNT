@@ -344,6 +344,23 @@ FORCEINLINE BOOLEAN DxgkHotPlugWorkCoreSourceHasOwnPrimary(_In_ ULONG SourceId, 
     return SourceId != 0 && SourceId != DesktopSourceId && SourceId < NumSources && SourceId < MaxSourcePrimaries;
 }
 
+/* A display-only miniport is handed system memory with each present, so its sources have no allocation to scan out */
+FORCEINLINE BOOLEAN DxgkHotPlugWorkCoreSourceNeedsPrimaryAllocation(_In_ BOOLEAN HasOwnPrimary, _In_ BOOLEAN DisplayOnly)
+{
+    return HasOwnPrimary && !DisplayOnly;
+}
+
+FORCEINLINE BOOLEAN DxgkHotPlugWorkCoreRegistersSourceDisplays(_In_ BOOLEAN DisplayOnly, _In_ BOOLEAN HostsDesktop)
+{
+    return !DisplayOnly || HostsDesktop;
+}
+
+/* GDI drawing goes straight to the miniport where no primary of the source's own stands between them */
+FORCEINLINE BOOLEAN DxgkHotPlugWorkCoreSourcePresentsGdi(_In_ ULONG SourceId, _In_ BOOLEAN DisplayOnly, _In_ BOOLEAN HostsDesktop)
+{
+    return DisplayOnly || (SourceId == 0 && !HostsDesktop);
+}
+
 /* A connector change is taken only by a worker that can drain it; before start completes it stays pending for the
  * start path to queue again. */
 FORCEINLINE BOOLEAN DxgkHotPlugWorkCoreTakeConnectorChange(_Inout_ volatile LONG *Pending, _In_ BOOLEAN AdapterStarted)

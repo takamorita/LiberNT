@@ -20,6 +20,7 @@ host_c_test(NAME dxgkrnl.children_at_start SOURCE t_children_at_start.c COMPONEN
 host_c_test(NAME dxgkrnl.monitor_after_rebuild SOURCE t_monitor_after_rebuild.c COMPONENT dxgkrnl)
 host_c_test(NAME dxgkrnl.replugged_monitor_power SOURCE t_replugged_monitor_power.c COMPONENT dxgkrnl)
 host_c_test(NAME dxgkrnl.source_display_surfaces SOURCE t_source_display_surfaces.c COMPONENT dxgkrnl)
+host_c_test(NAME dxgkrnl.display_only_outputs SOURCE t_display_only_outputs.c COMPONENT dxgkrnl)
 host_c_test(NAME dxgkrnl.display_arrival SOURCE t_display_arrival.c COMPONENT dxgkrnl)
 host_c_test(NAME dxgkrnl.source_display_removal SOURCE t_source_display_removal.c COMPONENT dxgkrnl)
 host_c_test(NAME dxgkrnl.removed_display_memory SOURCE t_removed_display_memory.c COMPONENT dxgkrnl)

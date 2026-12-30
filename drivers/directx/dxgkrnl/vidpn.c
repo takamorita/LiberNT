@@ -8270,6 +8270,16 @@ DxgkpSourceUsesSourcePrimary(
 }
 
 static BOOLEAN
+DxgkpSourceNeedsPrimaryAllocation(
+    _In_ PDXGKRNL_ADAPTER Adapter,
+    _In_ D3DDDI_VIDEO_PRESENT_SOURCE_ID VidPnSourceId)
+{
+    ASSERT(Adapter->MiniportContext != NULL);
+    return DxgkHotPlugWorkCoreSourceNeedsPrimaryAllocation(DxgkpSourceUsesSourcePrimary(Adapter, VidPnSourceId),
+                                                           Adapter->MiniportContext->IsDisplayOnlyDriver);
+}
+
+static BOOLEAN
 DxgkpVidPnPinnedSourceSize(
     _In_ PDXGKRNL_ADAPTER Adapter,
     _In_ D3DDDI_VIDEO_PRESENT_SOURCE_ID VidPnSourceId,
@@ -8300,6 +8310,24 @@ DxgkpVidPnPinnedSourceSize(
     }
     KeReleaseMutex(&Adapter->VidPnMutex, FALSE);
     return *Width != 0 && *Height != 0;
+}
+
+BOOLEAN
+DxgkVidPnGetCommittedSourceSize(
+    _In_ PDXGKRNL_ADAPTER Adapter,
+    _In_ D3DDDI_VIDEO_PRESENT_SOURCE_ID VidPnSourceId,
+    _Out_ PULONG Width,
+    _Out_ PULONG Height)
+{
+    D3DDDI_VIDEO_PRESENT_TARGET_ID TargetId;
+
+    PAGED_CODE();
+    ASSERT(Adapter != NULL);
+    *Width = 0;
+    *Height = 0;
+    return Adapter->VidPnCommitted &&
+           NT_SUCCESS(DxgkVidPnResolveTargetForSource(Adapter, VidPnSourceId, &TargetId)) &&
+           DxgkpVidPnPinnedSourceSize(Adapter, VidPnSourceId, Width, Height);
 }
 
 static VOID
@@ -8456,7 +8484,7 @@ DxgkpEnsureSourcePrimaryLocked(
     UINT ResourcePrivateDataSize;
     NTSTATUS Status;
 
-    ASSERT(DxgkpSourceUsesSourcePrimary(Adapter, VidPnSourceId));
+    ASSERT(DxgkpSourceNeedsPrimaryAllocation(Adapter, VidPnSourceId));
     ASSERT(Width != 0);
     ASSERT(Height != 0);
     Primary = &Adapter->SourcePrimaries[VidPnSourceId];
@@ -8597,7 +8625,7 @@ DxgkpSyncSourcePrimariesLocked(
     ASSERT(Adapter->SharedPrimaryMutex.OwnerThread == KeGetCurrentThread());
     for (SourceId = 0; SourceId < DXGKRNL_MAX_SOURCE_PRIMARIES; SourceId++)
     {
-        if (!DxgkpSourceUsesSourcePrimary(Adapter, SourceId))
+        if (!DxgkpSourceNeedsPrimaryAllocation(Adapter, SourceId))
         {
             if (Adapter->SourcePrimaries[SourceId].AllocationHandle != NULL)
                 DxgkpDestroySourcePrimaryLocked(Adapter, SourceId);
@@ -8663,7 +8691,7 @@ DxgkVidPnGetSourceDesktopSize(
     *Width = 0;
     *Height = 0;
     (VOID)KeWaitForSingleObject(&Adapter->SharedPrimaryMutex, Executive, KernelMode, FALSE, NULL);
-    if (DxgkpSourceUsesSourcePrimary(Adapter, VidPnSourceId))
+    if (DxgkpSourceNeedsPrimaryAllocation(Adapter, VidPnSourceId))
     {
         Primary = &Adapter->SourcePrimaries[VidPnSourceId];
         if (Primary->AllocationHandle != NULL && Primary->ScannedOut)
@@ -8674,6 +8702,10 @@ DxgkVidPnGetSourceDesktopSize(
             *Height = Primary->Height;
             Live = TRUE;
         }
+    }
+    else if (DxgkpSourceUsesSourcePrimary(Adapter, VidPnSourceId))
+    {
+        Live = DxgkVidPnGetCommittedSourceSize(Adapter, VidPnSourceId, Width, Height);
     }
     else if (!DxgkIsDisplayAdapter(Adapter) && Adapter->VidPnCommitted)
     {
@@ -10559,7 +10591,7 @@ DxgkVidPnSetVideoMode(
         Timing = DxgkpFindPinnedTiming(Candidate, Cache->TargetId);
         if (Timing == NULL || !DxgkpSignalInfoEqual(Timing, &Entry->Target))
             Status = STATUS_GRAPHICS_VIDPN_MODALITY_NOT_SUPPORTED;
-        else if (DxgkpSourceUsesSourcePrimary(Adapter, Cache->SourceId))
+        else if (DxgkpSourceNeedsPrimaryAllocation(Adapter, Cache->SourceId))
             Status = DxgkpEnsureSourcePrimaryLocked(Adapter, Cache->SourceId, SourceWidth, SourceHeight,
                                                     DxgkVidPnCoreDesktopSurfaceFormat(Entry->Mode.Format));
     }
@@ -10614,7 +10646,7 @@ DxgkVidPnSetVideoMode(
             RecoveryRequired = TRUE;
             DXGKRNL_ERR("DxgkVidPnSetVideoMode: commit 0x%08lX, rollback 0x%08lX; failing adapter closed\n", Status, RollbackStatus);
         }
-        if (!DesktopSource && !RecoveryRequired && DxgkpSourceUsesSourcePrimary(Adapter, Cache->SourceId) &&
+        if (!DesktopSource && !RecoveryRequired && DxgkpSourceNeedsPrimaryAllocation(Adapter, Cache->SourceId) &&
             DxgkpVidPnPinnedSourceSize(Adapter, Cache->SourceId, &NewWidth, &NewHeight) &&
             NT_SUCCESS(DxgkpEnsureSourcePrimaryLocked(Adapter, Cache->SourceId, NewWidth, NewHeight,
                                                       DxgkpDesktopSurfaceFormat(Adapter, Cache->SourceId))))
