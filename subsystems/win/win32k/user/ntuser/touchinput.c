@@ -1066,7 +1066,8 @@ TouchInputProcess(VOID)
             break;
 
         Arrival = CONTAINING_RECORD(Entry, TOUCHINPUT_ARRIVAL, ListEntry);
-        TouchInputAttach(State, &Arrival->Path);
+        if (UserIsSessionInputDevice(&Arrival->Path))
+            TouchInputAttach(State, &Arrival->Path);
         ExFreePoolWithTag(Arrival, USERTAG_HIDDESC);
     }
 

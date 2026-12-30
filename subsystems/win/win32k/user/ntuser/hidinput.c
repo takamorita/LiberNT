@@ -1036,7 +1036,8 @@ HidInputProcess(VOID)
             break;
 
         Arrival = CONTAINING_RECORD(Entry, HIDINPUT_ARRIVAL, ListEntry);
-        HidInputAttach(State, &Arrival->Path);
+        if (UserIsSessionInputDevice(&Arrival->Path))
+            HidInputAttach(State, &Arrival->Path);
         ExFreePoolWithTag(Arrival, USERTAG_HIDDESC);
     }
 
