@@ -19,6 +19,7 @@ Nothing in the system sets these values yet, and nothing serializes two sessions
 
 - The console uses the sources without a seat. A session off the console uses the sources of its own seat, as many as there are.
 - One session at a time has a seat. A second one that starts for a seat in use gets none of its displays.
+- A session of a seat starts without a monitor too. Its desktop is on the disconnected display until a display of the seat gets a monitor, and then moves there. A desktop that already is on a display of the seat stays on it when the monitor goes.
 - Source 0 stays with the console on the adapter of the desktop, because the desktop display device stands for it.
 
 ## Outputs

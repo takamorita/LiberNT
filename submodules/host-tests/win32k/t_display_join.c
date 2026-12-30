@@ -28,6 +28,8 @@ C_ASSERT(DISPLAY_COUNT > MULTI_LAYOUT_MAX_DISPLAYS);
 
 PPDEVOBJ gppdevDetached;
 BOOLEAN gbConsoleSession = TRUE;
+
+BOOLEAN NTAPI UserHasInputSeat(VOID) { return FALSE; }
 ULONG gulRemoteSessionId = MAXULONG;
 static PDEVOBJ Parked;
 static ULONG ActiveConsole, StoredAttach[DISPLAY_COUNT], KeyDevice;

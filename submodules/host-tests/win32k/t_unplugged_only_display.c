@@ -58,6 +58,9 @@ static MONITOR WindowMonitor[DISCONNECTED];
 ULONG gulRemoteSessionId = MAXULONG;
 PPDEVOBJ gppdevDetached;
 BOOLEAN gbConsoleSession = TRUE;
+static BOOL HasSeat;
+
+BOOLEAN NTAPI UserHasInputSeat(VOID) { return HasSeat; }
 
 NTSTATUS NTAPI RegOpenKey(LPCWSTR Name, PHKEY Key)
 {
@@ -769,6 +772,38 @@ static VOID TestConsoleReturns(ULONG Displays, ULONG Saved)
         HOST_CHECK_MSG(!(Devices[i].StateFlags & DISPLAY_DEVICE_PRIMARY_DEVICE) || DesktopDisplay(i) != NULL, "%s: main display %u is off", Case, i);
     HOST_CHECK(RunPasses() <= 6);
     Check(Case, Saved);
+}
+
+/* A session that started while its seat had no monitor goes to the display that gets one. A session without a seat stays. */
+static VOID TestSeatStartsUnplugged(ULONG Displays, ULONG Connected, BOOL Seat)
+{
+    ULONG i;
+    char Case[80];
+
+    snprintf(Case, sizeof(Case), "%s with %u displays, 0x%x connected", Seat ? "a seat" : "no seat", Displays, Connected);
+    StartDevices(Displays, 1);
+    for (i = 0; i < Displays; i++)
+    {
+        SavedAttach[i] = NOT_SAVED;
+        Lost[i] = TRUE;
+        SourceOn[i] = TRUE;
+        Devices[i].StateFlags = 0;
+        Devices[i].cDevModes = 0;
+    }
+    PrimaryDevice = NULL;
+    GlobalPdev.pGraphicsDevice = EngpGetDisconnectedGraphicsDevice();
+    Devices[DISCONNECTED].StateFlags = DISPLAY_DEVICE_ATTACHED_TO_DESKTOP;
+    EngpSetPrimaryGraphicsDevice(&Devices[DISCONNECTED]);
+    gbConsoleSession = FALSE;
+    HasSeat = Seat;
+    UserFirstDesktopShown();
+    UserQueueDisplayConfigurationUpdate();
+    HOST_CHECK(RunPasses() <= 6);
+    Check(Case, 1 << DISCONNECTED);
+    Plug(Connected);
+    Check(Case, Seat ? Connected : 1 << DISCONNECTED);
+    gbConsoleSession = TRUE;
+    HasSeat = FALSE;
 }
 
 /* The displays that were chosen before the console went to another session are saved, so the desktop goes to them again */
@@ -2423,6 +2458,8 @@ int main(void)
     for (i = 0; i < 2; i++)
     {
         TestConsoleReturnsAfterChoice(i);
+        TestSeatStartsUnplugged(1, 1, i == 0);
+        TestSeatStartsUnplugged(2, 1u << i, TRUE);
         TestChoiceSavedLater(i, FALSE);
         TestChoiceSavedLater(i, TRUE);
     }

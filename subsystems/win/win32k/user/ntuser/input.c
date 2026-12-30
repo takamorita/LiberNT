@@ -1070,6 +1070,13 @@ UserSetInputSeat(
 
 BOOLEAN
 NTAPI
+UserHasInputSeat(VOID)
+{
+    return ReadAcquire(&gInputSeatId) != 0;
+}
+
+BOOLEAN
+NTAPI
 UserChangeConsoleInput(VOID)
 {
     LARGE_INTEGER Timeout;
