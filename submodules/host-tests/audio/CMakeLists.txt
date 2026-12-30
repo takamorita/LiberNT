@@ -35,6 +35,12 @@ add_executable(hdaudio_board_quirk t_hdaudio_board_quirk.c ${HDAUDIO}/hdacodec.c
 target_include_directories(hdaudio_board_quirk PRIVATE ${HDAUDIO} ${HDAUDIO}/compat ${HDAUDIO}/freebsd ${HDAUDIO}/freebsd/dev/sound/pci/hda)
 target_compile_options(hdaudio_board_quirk PRIVATE -w)
 add_test(NAME audio.hdaudio_board_quirk COMMAND hdaudio_board_quirk)
+set(HDAUDIO_SOURCE_DIR ${LIBERNT_HOST_SOURCE_ROOT}/drivers/wdm/audio/drivers/hdaudio)
+add_executable(hdaudio_display_test t_hdaudio_display.c)
+target_include_directories(hdaudio_display_test PRIVATE ${HDAUDIO_SOURCE_DIR} ${HDAUDIO_SOURCE_DIR}/compat
+    ${HDAUDIO_SOURCE_DIR}/freebsd ${HDAUDIO_SOURCE_DIR}/freebsd/dev/sound/pci/hda)
+target_compile_options(hdaudio_display_test PRIVATE -w)
+add_test(NAME audio.hdaudio_display COMMAND hdaudio_display_test)
 host_c_test(NAME audio.hdaudbus_striping SOURCE t_hdaudbus_striping.cpp COMPONENT hdaudbus)
 host_c_test(NAME audio.hdaudbus_device_information SOURCE t_hdaudbus_device_information.cpp COMPONENT hdaudbus)
 host_c_test(NAME audio.hdaudbus_control_memory SOURCE t_hdaudbus_control_memory.cpp COMPONENT hdaudbus)
