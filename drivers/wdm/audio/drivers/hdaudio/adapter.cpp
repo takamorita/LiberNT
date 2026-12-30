@@ -92,14 +92,15 @@ extern "C" void HdaHostPanic(const char *Message)
 CHdaAdapter::CHdaAdapter(PDEVICE_OBJECT DeviceObject)
     : m_DeviceObject(DeviceObject), m_Pdo(NULL), m_BusAcquired(FALSE), m_CodecAddress(0), m_FunctionGroupNode(0),
       m_Codec(NULL), m_Owner(NULL), m_PowerState(PowerDeviceD0), m_EndpointCount(0), m_UnsolHead(0), m_UnsolTail(0),
-      m_UnsolWorkQueued(FALSE), m_UnsolWorkItem(NULL), m_UnsolTagCount(0), m_PendingWork(0)
+      m_UnsolWorkQueued(FALSE), m_UnsolWorkItem(NULL), m_UnsolTagCount(0)
 {
     RtlZeroMemory(&m_Bus, sizeof(m_Bus));
     RtlZeroMemory(m_Endpoints, sizeof(m_Endpoints));
     RtlZeroMemory(m_Callouts, sizeof(m_Callouts));
     KeInitializeMutex(&m_Mutex, 0);
     KeInitializeSpinLock(&m_UnsolLock);
-    KeInitializeEvent(&m_WorkDone, NotificationEvent, TRUE);
+    ExInitializeFastMutex(&m_EventsMutex);
+    ExInitializeRundownProtection(&m_Work);
 }
 
 CHdaAdapter::~CHdaAdapter()
@@ -123,14 +124,10 @@ CHdaAdapter::~CHdaAdapter()
     }
     m_UnsolTagCount = 0;
     KeFlushQueuedDpcs();
-    KeWaitForSingleObject(&m_WorkDone, Executive, KernelMode, FALSE, NULL);
-    ASSERT(m_PendingWork == 0);
+    ExWaitForRundownProtectionRelease(&m_Work);
 
     for (Index = 0; Index < m_EndpointCount; Index++)
-    {
-        if (m_Endpoints[Index].TopologyEvents != NULL)
-            m_Endpoints[Index].TopologyEvents->Release();
-    }
+        ASSERT(m_Endpoints[Index].TopologyEvents == NULL);
 
     if (m_Codec != NULL)
     {
@@ -139,6 +136,13 @@ CHdaAdapter::~CHdaAdapter()
         m_Codec = NULL;
         Unlock();
     }
+    /* The last work and the detach may have set a timer again */
+    for (Index = 0; Index < HDA_MAX_CALLOUTS; Index++)
+    {
+        if (m_Callouts[Index].Callout != NULL)
+            KeCancelTimer(&m_Callouts[Index].Timer);
+    }
+    KeFlushQueuedDpcs();
     for (Index = 0; Index < HDA_MAX_CALLOUTS; Index++)
     {
         if (m_Callouts[Index].WorkItem != NULL)
@@ -182,26 +186,6 @@ BOOLEAN CHdaAdapter::IsLocked()
     return m_Owner == KeGetCurrentThread();
 }
 
-VOID CHdaAdapter::BeginWork()
-{
-    LONG Pending = InterlockedIncrement(&m_PendingWork);
-
-    ASSERT(Pending > 0);
-    if (Pending == 1)
-        KeClearEvent(&m_WorkDone);
-    AddRef();
-}
-
-VOID CHdaAdapter::EndWork()
-{
-    LONG Pending = InterlockedDecrement(&m_PendingWork);
-
-    ASSERT(Pending >= 0);
-    if (Pending == 0)
-        KeSetEvent(&m_WorkDone, IO_NO_INCREMENT, FALSE);
-    Release();
-}
-
 uint32_t CHdaAdapter::HostCommand(void *Context, uint32_t Verb)
 {
     CHdaAdapter *Adapter = static_cast<CHdaAdapter *>(Context);
@@ -224,6 +208,8 @@ VOID NTAPI CHdaAdapter::UnsolicitedCallback(HDAUDIO_CODEC_RESPONSE Response, PVO
     KIRQL OldIrql;
     ULONG Next;
 
+    if (!ExAcquireRundownProtection(&Adapter->m_Work))
+        return;
     KeAcquireSpinLock(&Adapter->m_UnsolLock, &OldIrql);
     Next = (Adapter->m_UnsolTail + 1) % HDA_UNSOL_QUEUE;
     if (Next != Adapter->m_UnsolHead)
@@ -238,11 +224,11 @@ VOID NTAPI CHdaAdapter::UnsolicitedCallback(HDAUDIO_CODEC_RESPONSE Response, PVO
     }
     KeReleaseSpinLock(&Adapter->m_UnsolLock, OldIrql);
 
+    /* The work gives the protection back */
     if (Queue)
-    {
-        Adapter->BeginWork();
         IoQueueWorkItem(Adapter->m_UnsolWorkItem, UnsolicitedWork, DelayedWorkQueue, Adapter);
-    }
+    else
+        ExReleaseRundownProtection(&Adapter->m_Work);
 }
 
 VOID NTAPI CHdaAdapter::UnsolicitedWork(PDEVICE_OBJECT DeviceObject, PVOID Context)
@@ -270,7 +256,7 @@ VOID NTAPI CHdaAdapter::UnsolicitedWork(PDEVICE_OBJECT DeviceObject, PVOID Conte
     }
     Adapter->Unlock();
     Adapter->NotifyJacks();
-    Adapter->EndWork();
+    ExReleaseRundownProtection(&Adapter->m_Work);
 }
 
 int CHdaAdapter::HostUnsolAlloc(void *Context)
@@ -378,9 +364,13 @@ VOID NTAPI CHdaAdapter::CalloutDpc(PKDPC Dpc, PVOID Context, PVOID Argument1, PV
     UNREFERENCED_PARAMETER(Dpc);
     UNREFERENCED_PARAMETER(Argument1);
     UNREFERENCED_PARAMETER(Argument2);
-    if (InterlockedCompareExchange(&Entry->WorkQueued, TRUE, FALSE) != FALSE)
+    if (!ExAcquireRundownProtection(&Entry->Adapter->m_Work))
         return;
-    Entry->Adapter->BeginWork();
+    if (InterlockedCompareExchange(&Entry->WorkQueued, TRUE, FALSE) != FALSE)
+    {
+        ExReleaseRundownProtection(&Entry->Adapter->m_Work);
+        return;
+    }
     IoQueueWorkItem(Entry->WorkItem, CalloutWork, DelayedWorkQueue, Entry);
 }
 
@@ -398,13 +388,14 @@ VOID NTAPI CHdaAdapter::CalloutWork(PDEVICE_OBJECT DeviceObject, PVOID Context)
         HdaCodecRunCallout(Adapter->m_Codec, Entry->Callout);
     Adapter->Unlock();
     Adapter->NotifyJacks();
-    Adapter->EndWork();
+    ExReleaseRundownProtection(&Adapter->m_Work);
 }
 
 VOID CHdaAdapter::NotifyJacks()
 {
     ULONG Index;
 
+    ExAcquireFastMutex(&m_EventsMutex);
     for (Index = 0; Index < m_EndpointCount; Index++)
     {
         PHDA_ENDPOINT Endpoint = &m_Endpoints[Index];
@@ -414,13 +405,16 @@ VOID CHdaAdapter::NotifyJacks()
         Endpoint->TopologyEvents->GenerateEventList((GUID *)&KSEVENTSETID_PinCapsChange, KSEVENT_PINCAPS_JACKINFOCHANGE,
                                                     TRUE, HDA_TOPO_PIN_CONNECTOR, FALSE, 0);
     }
+    ExReleaseFastMutex(&m_EventsMutex);
 }
 
 VOID CHdaAdapter::SetTopologyEvents(ULONG Index, PPORTEVENTS Events)
 {
     ASSERT(Index < m_EndpointCount);
-    ASSERT(m_Endpoints[Index].TopologyEvents == NULL);
+    ExAcquireFastMutex(&m_EventsMutex);
+    ASSERT(Events == NULL || m_Endpoints[Index].TopologyEvents == NULL);
     m_Endpoints[Index].TopologyEvents = Events;
+    ExReleaseFastMutex(&m_EventsMutex);
 }
 
 INT CHdaAdapter::PinPresent(UCHAR Node)
