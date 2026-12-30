@@ -52,6 +52,7 @@ VOID NTAPI FreeInputImpl(VOID);
 VOID NTAPI RawInputThreadMain(VOID);
 BOOLEAN NTAPI UserChangeConsoleInput(VOID);
 VOID NTAPI UserSetInputSeat(_In_ ULONG SeatId);
+BOOLEAN NTAPI UserHasInputSeat(VOID);
 BOOLEAN NTAPI UserIsSessionInputDevice(_In_ PCUNICODE_STRING Path);
 VOID NTAPI UserKeepSessionInputDevices(_Inout_ PWSTR List);
 BOOL FASTCALL IntBlockInput(PTHREADINFO W32Thread, BOOL BlockIt);

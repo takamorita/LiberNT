@@ -164,6 +164,11 @@ NTSTATUS
 EngpRegisterDisconnectedGraphicsDevice(VOID);
 
 static
+BOOL
+EngpHasNoMonitor(
+    _In_ PGRAPHICS_DEVICE pGraphicsDevice);
+
+static
 BOOLEAN
 EngpOwnsConsole(VOID)
 {
@@ -744,7 +749,7 @@ EngpGetDisconnectedGraphicsDevice(VOID)
     return pGraphicsDevice;
 }
 
-/* The console session lists the disconnected display only while its desktop has no other */
+/* The console and a seat list the disconnected display only while their desktop has no other */
 VOID
 NTAPI
 EngpReleaseDisconnectedGraphicsDevice(VOID)
@@ -919,6 +924,34 @@ EngpRegisterDisconnectedGraphicsDevice(VOID)
     return STATUS_SUCCESS;
 }
 
+/* The first desktop of a seat needs a display that has modes, and one without a monitor may have none */
+static
+NTSTATUS
+EngpChooseFirstSeatDisplay(VOID)
+{
+    PGRAPHICS_DEVICE pGraphicsDevice;
+
+    ASSERT(gpmdev == NULL);
+    ASSERT(!EngpOwnsConsole());
+    for (pGraphicsDevice = gpGraphicsDeviceFirst; pGraphicsDevice; pGraphicsDevice = pGraphicsDevice->pNextGraphicsDevice)
+    {
+        if (!EngpIsDisconnectedGraphicsDevice(pGraphicsDevice) && !EngpHasNoMonitor(pGraphicsDevice))
+            break;
+    }
+    if (pGraphicsDevice)
+    {
+        if (gpPrimaryGraphicsDevice && EngpIsDisconnectedGraphicsDevice(gpPrimaryGraphicsDevice))
+            EngpSetPrimaryGraphicsDevice(pGraphicsDevice);
+        return STATUS_SUCCESS;
+    }
+
+    pGraphicsDevice = EngpGetDisconnectedGraphicsDevice();
+    if (!pGraphicsDevice)
+        return STATUS_INSUFFICIENT_RESOURCES;
+    EngpSetPrimaryGraphicsDevice(pGraphicsDevice);
+    return STATUS_SUCCESS;
+}
+
 /* Goal of this function is to:
  * - detect new graphic devices (from registry) and initialize them
  * - link primary device and VGA device (if available) using pVgaDevice field
@@ -991,6 +1024,12 @@ EngpUpdateGraphicsDeviceList(VOID)
     if (!EngpOwnsConsole() && !EngpFindGraphicsDevice(NULL, 0))
     {
         Status = EngpRegisterDisconnectedGraphicsDevice();
+        if (!NT_SUCCESS(Status))
+            return Status;
+    }
+    if (gpmdev == NULL && !EngpOwnsConsole() && UserHasInputSeat())
+    {
+        Status = EngpChooseFirstSeatDisplay();
         if (!NT_SUCCESS(Status))
             return Status;
     }
