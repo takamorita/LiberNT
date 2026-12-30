@@ -162,6 +162,14 @@ co_UserProcessDisplayConfigurationUpdate(VOID);
 
 VOID
 NTAPI
+UserQueueDesktopRepaint(VOID);
+
+VOID
+NTAPI
+co_UserProcessDesktopRepaint(VOID);
+
+VOID
+NTAPI
 UserQueueDisplayDetach(VOID);
 
 VOID

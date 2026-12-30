@@ -4924,6 +4924,7 @@ NtUserSetDisplayConfig(
 }
 
 static volatile LONG gUserDisplayDetachPending;
+static volatile LONG gUserDesktopRepaintPending;
 
 static
 VOID
@@ -4970,6 +4971,23 @@ UserKeepMonitorEvent(
         InterlockedOr(&gUserDisplayConfigurationPending, lUpdate);
         UserQueueDisplayConfigurationWorker();
     }
+}
+
+VOID
+NTAPI
+UserQueueDesktopRepaint(VOID)
+{
+    InterlockedExchange(&gUserDesktopRepaintPending, 1);
+    UserQueueDisplayConfigurationWorker();
+}
+
+VOID
+NTAPI
+co_UserProcessDesktopRepaint(VOID)
+{
+    ASSERT(UserIsEnteredExclusive());
+    if (InterlockedExchange(&gUserDesktopRepaintPending, 0) != 0)
+        UserRedrawDesktop();
 }
 
 VOID

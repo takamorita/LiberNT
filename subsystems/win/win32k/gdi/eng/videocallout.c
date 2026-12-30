@@ -43,8 +43,11 @@ VideoPortCallout(
             break;
 
         case VideoRepaintDesktop:
-            /* Without the compositor the graphics kernel holds the desktop's picture and shows it itself */
-            IntCompositionDamageFromGdi();
+            /* The graphics kernel holds the picture of the console's first display alone, so without the compositor the desktop is drawn again */
+            if (gbCompositionEnabled)
+                IntCompositionDamageFromGdi();
+            else
+                UserQueueDesktopRepaint();
             Callout->Status = STATUS_SUCCESS;
             break;
 

@@ -306,7 +306,8 @@ NTSTATUS EngpUpdateGraphicsDeviceList(VOID)
 }
 /* Without a timer thread the wait for a monitor is over at once */
 UINT_PTR FASTCALL IntSetTimer(PWND Window, UINT_PTR Id, UINT Elapse, TIMERPROC Procedure, INT Type) { return 0; }
-VOID FASTCALL UserWakeDesktopThread(PUSER_SESSION Session) { }
+static ULONG DesktopWakes;
+VOID FASTCALL UserWakeDesktopThread(PUSER_SESSION Session) { DesktopWakes++; }
 VOID NTAPI EngpReleaseRemovedGraphicsDevices(VOID) { RemovedReleases++; }
 VOID NTAPI EngpAnswerRemovalQueries(VOID) { }
 VOID NTAPI PDEVOBJ_vRefreshModeList(PPDEVOBJ ppdev) { }

@@ -784,6 +784,26 @@ static VOID TestPathOfReturned(ULONG Displays, BOOL WithMode)
         RtlZeroMemory(Devices[i].szNtDeviceName, sizeof(Devices[i].szNtDeviceName));
 }
 
+/* The desktop is drawn once for all the repaints asked for since the last one, by its own thread */
+static VOID TestRepaint(VOID)
+{
+    static USER_SESSION Session;
+    PUSER_SESSION Old = gpDisplaySession;
+
+    gpDisplaySession = &Session;
+    Redraws = DesktopWakes = 0;
+    co_UserProcessDesktopRepaint();
+    HOST_CHECK_MSG(Redraws == 0, "%u redraws that nothing asked for", Redraws);
+    UserQueueDesktopRepaint();
+    UserQueueDesktopRepaint();
+    HOST_CHECK_MSG(Redraws == 0 && DesktopWakes == 2, "%u redraws by the caller, %u wakes", Redraws, DesktopWakes);
+    co_UserProcessDesktopRepaint();
+    HOST_CHECK_MSG(Redraws == 1, "%u redraws", Redraws);
+    co_UserProcessDesktopRepaint();
+    HOST_CHECK_MSG(Redraws == 1, "%u redraws after the repaint", Redraws);
+    gpDisplaySession = Old;
+}
+
 int main(void)
 {
     ULONG i, Balance;
@@ -843,5 +863,6 @@ int main(void)
     for (i = 0; i < 4; i++)
         TestRemovedAfterTopology(2 + (i >> 1), i & 1);
     ForgetLayouts();
+    TestRepaint();
     return HOST_CHECK_DONE();
 }
