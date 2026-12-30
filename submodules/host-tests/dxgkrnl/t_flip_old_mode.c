@@ -1530,6 +1530,37 @@ static VOID RefusedWindowLines(VOID)
     Finish(TRUE);
 }
 
+/* The monitor moved to the other source: a frame for this one waits for nothing and costs no device */
+static VOID FlipWithoutOutput(VOID)
+{
+    ULONG Before;
+
+    Start("a flip of a source without an output");
+    Commit(8, 4);
+    Claim(8, 4);
+    FlipIs(TRUE);
+    Shown = !Shown;
+    Commit(8, 4);
+    Shown = !Shown;
+    Before = Addresses;
+    FlipStatus = STATUS_PENDING;
+    RunOther(Flip);
+    HOST_CHECK_MSG(!OtherRuns && FlipStatus == STATUS_GRAPHICS_PRESENT_OCCLUDED, "%s: the flip %s 0x%08X", Case,
+                   OtherRuns ? "waits," : "ends with", FlipStatus);
+    HOST_CHECK_MSG(Addresses == Before, "%s: the driver gets the flip", Case);
+    if (OtherRuns)
+    {
+        HostSetInterruptTime(KeQueryInterruptTime() + DXGK_MMIO_FLIP_TIMEOUT_100NS);
+        ResumeOther();
+    }
+    HOST_CHECK_MSG(Device.ExecutionState == D3DKMT_DEVICEEXECUTION_ACTIVE, "%s: the device is lost", Case);
+    Release();
+    Commit(8, 4);
+    Claim(8, 4);
+    FlipIs(TRUE);
+    Finish(TRUE);
+}
+
 int main(void)
 {
     ULONG i;
@@ -1650,6 +1681,8 @@ int main(void)
     FlipIs(TRUE);
     HOST_CHECK_MSG(Pins == 1, "%s: %d buffers are pinned once a flip is shown", Case, Pins);
     Finish(TRUE);
+
+    FlipWithoutOutput();
 
     Start("claims that lose every flip");
     Commit(8, 4);

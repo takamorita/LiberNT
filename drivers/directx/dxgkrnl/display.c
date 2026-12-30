@@ -4890,7 +4890,17 @@ DxgkpDisplayCommitVidPnCandidateWithTarget(
 
     /* Also a flip that was programmed while the miniport changed the mode */
     if (!ForceDodPresentOnlyPath)
+    {
+        ULONG DrivenSources = 0;
+
+        for (i = 0; !TopologyEmpty && i < VidPn->NumPaths; i++)
+        {
+            if (VidPn->Paths[i].VidPnSourceId < 32)
+                DrivenSources |= 1UL << VidPn->Paths[i].VidPnSourceId;
+        }
+        InterlockedExchange(&Adapter->ScanoutDarkSources, (LONG)~DrivenSources);
         DxgkpOvertakeFlips(Adapter, KeptSources);
+    }
     if (!ForceDodPresentOnlyPath && !TopologyEmpty)
     {
         for (i = 0; i < VidPn->NumPaths; i++)

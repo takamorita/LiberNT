@@ -307,8 +307,14 @@ static NTSTATUS APIENTRY DriverSetPlanes(IN_CONST_HANDLE Context, IN_OUT_PDXGKAR
     return STATUS_SUCCESS;
 }
 
+static NTSTATUS PresentStatus;
+static ULONG DriverPresents;
+
 static NTSTATUS APIENTRY DriverPresent(IN_CONST_HANDLE Context, INOUT_PDXGKARG_PRESENT Args)
 {
+    DriverPresents++;
+    if (!NT_SUCCESS(PresentStatus))
+        return PresentStatus;
     Args->pDmaBuffer = (PUCHAR)Args->pDmaBuffer + 4;
     return STATUS_SUCCESS;
 }
@@ -358,6 +364,8 @@ static VOID Commit(PDXGKP_VIDPN v)
     NTSTATUS Status = DxgkpDisplayCommitVidPnCandidateWithTarget(&Adapter, (D3DKMDT_HVIDPN)v, NULL, &Result);
 
     HOST_CHECK_MSG(Status == STATUS_SUCCESS, "%s: the commit returns 0x%08X", Case, Status);
+    /* The second source stands for one with an output of its own */
+    InterlockedAnd(&Adapter.ScanoutDarkSources, ~2);
     Adapter.CommittedWidth = Result.CommittedWidth;
     Adapter.CommittedHeight = Result.CommittedHeight;
     Adapter.VidPnCommitted = Result.VidPnCommitted;
@@ -528,14 +536,18 @@ static VOID NewEntry(PDXGKRNL_PRESENT_ENTRY Entry, DXGKRNL_PRESENT_TYPE Type, UL
     Entry->Device = &Device;
 }
 
+static NTSTATUS PresentResult = STATUS_SUCCESS;
+
 static VOID QueueEntry(const DXGKRNL_PRESENT_ENTRY *Entry)
 {
     PDXGKRNL_PRESENT_QUEUE q = Queue(Entry->VidPnSourceId);
+    NTSTATUS Status;
 
     q->Entries[q->Tail] = *Entry;
     q->Tail = (q->Tail + 1) % DXGKRNL_PRESENT_QUEUE_DEPTH;
     q->Count++;
-    HOST_CHECK_MSG(DxgkpProcessPresentQueue(&Adapter, Entry->VidPnSourceId, Entry->PresentId) == STATUS_SUCCESS, "%s: the present failed", Case);
+    Status = DxgkpProcessPresentQueue(&Adapter, Entry->VidPnSourceId, Entry->PresentId);
+    HOST_CHECK_MSG(Status == PresentResult, "%s: the present returns 0x%08X, expected 0x%08X", Case, Status, PresentResult);
 }
 
 static FRAME_KIND Kind;
@@ -842,6 +854,26 @@ static NTSTATUS Retire(ULONG64 PresentId, LONG64 Address)
                                             GENERATION, TRUE);
 }
 
+/* The driver refuses a frame: that fails the present, and with it the device, only if the source has an output */
+static VOID RefusedPresent(VOID)
+{
+    Start("a frame that the driver refuses", FALSE);
+    Miniport.InitData.s.DxgkDdiPresent = DriverPresent;
+    Commit(Driven);
+    Commit(Empty);
+    PresentStatus = STATUS_INVALID_PARAMETER;
+    PresentResult = STATUS_GRAPHICS_PRESENT_OCCLUDED;
+    DriverPresents = 0;
+    Copy(0);
+    HOST_CHECK_MSG(DriverPresents == 1, "%s: the driver gets %u frames", Case, DriverPresents);
+    Commit(Driven);
+    PresentResult = STATUS_INVALID_PARAMETER;
+    Copy(0);
+    HOST_CHECK_MSG(DriverPresents == 2, "%s: the driver gets %u frames", Case, DriverPresents);
+    PresentStatus = PresentResult = STATUS_SUCCESS;
+    Finish();
+}
+
 typedef enum _FLIP_KIND { ByAddress, ByPlane, ByGpu } FLIP_KIND;
 
 static VOID StartSubmitted(FLIP_KIND Flips, VSYNC_KIND Names)
@@ -1112,6 +1144,7 @@ int main(void)
         for (Names = NamesNothing; Names <= NamesPresent; Names++)
             SubmittedFlip(Flips, Names);
     }
+    RefusedPresent();
     FlipsAroundReturn();
     StoppedVSyncs();
     RefusedCopy();

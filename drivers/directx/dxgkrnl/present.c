@@ -3682,6 +3682,15 @@ DxgkpPrimaryFitsSource(
            (Entry->FlipRevision != 0 && Allocation->PrimaryVidPnSourceId != D3DDDI_ID_UNINITIALIZED);
 }
 
+/* After a monitor left or moved to another source, no v-sync comes for this one and the driver may refuse its frames */
+static BOOLEAN
+DxgkpSourceIsDark(
+    _In_ PDXGKRNL_ADAPTER Adapter,
+    _In_ D3DDDI_VIDEO_PRESENT_SOURCE_ID SourceId)
+{
+    return SourceId < 32 && (InterlockedCompareExchange(&Adapter->ScanoutDarkSources, 0, 0) & (LONG)(1UL << SourceId)) != 0;
+}
+
 /* A window's flip the display refused or never showed costs the window its grant, not its device */
 static NTSTATUS
 DxgkpWindowFlipStatus(
@@ -5753,6 +5762,17 @@ DxgkpExecuteFullPresent(
 {
     DPT_SCOPE Trace = DptBegin(&g_DxgPresentTrace, DPT_KERNEL_PRESENT);
     NTSTATUS Result = DxgkpExecuteFullPresentMeasured(Adapter, Entry, Dispatch);
+
+    if (Result == STATUS_INVALID_PARAMETER)
+    {
+        BOOLEAN Dark = DxgkpSourceIsDark(Adapter, Entry->VidPnSourceId);
+
+        DXGKRNL_WARN("DxgkpExecuteFullPresent: PresentId=%llu type=%u source %u %s an output, source=0x%X destination=0x%X\n",
+                     Entry->PresentId, Entry->Type, Entry->VidPnSourceId, Dark ? "without" : "with", Entry->hSource, Entry->hDestination);
+        /* The frame was for a monitor that is gone, which is no fault of its device */
+        if (Dark)
+            Result = STATUS_GRAPHICS_PRESENT_OCCLUDED;
+    }
     DptEnd(&g_DxgPresentTrace, Trace, NT_SUCCESS(Result), 0);
     return Result;
 }
@@ -6872,8 +6892,12 @@ DxgkpExecuteMmioFlipOnce(
     UseMpo = Entry->OverlayCount != 0 || RetiredCount != 0 || HdrOutput;
     UseMpo3 = UseMpo ? DxgkMpo3Supported(Adapter) : DxgkpMmioFlipUsesMpo3(Adapter);
     DxgkMpoPrimaryPlane(&Entry->SrcRect, &Entry->DstRect, &BasePlane);
-    /* The driver never shows a buffer of the mode before, and the wait for it would cost the device */
-    if ((Entry->CompositorGeneration != 0 && !DxgkVidPnCompositorModeKept(Adapter, Entry->VidPnSourceId)) ||
+    /* Only a mode set from here on overtakes this flip */
+    OvertakenGeneration = InterlockedCompareExchange64(&Adapter->ScanoutOvertakenGeneration[Queue->VidPnSourceId], 0, 0);
+    ModeSetGeneration = InterlockedCompareExchange64(&Adapter->ScanoutModeSetGeneration[Queue->VidPnSourceId], 0, 0);
+    /* The driver never shows a buffer of the mode before or of a source without an output, and the wait for it would cost the device */
+    if (DxgkpSourceIsDark(Adapter, Queue->VidPnSourceId) ||
+        (Entry->CompositorGeneration != 0 && !DxgkVidPnCompositorModeKept(Adapter, Entry->VidPnSourceId)) ||
         (Entry->FlipRevision && Allocation == Queue->MmioCurrentAllocation) ||
         (Entry->FlipRevision && UseMpo3 && !NT_SUCCESS(DxgkpCheckFlipPlane(Adapter, Entry, &BasePlane, &CheckedPost))) ||
         !DxgkpFlipReserve(Adapter, Entry))
@@ -6881,9 +6905,6 @@ DxgkpExecuteMmioFlipOnce(
         Status = STATUS_GRAPHICS_PRESENT_OCCLUDED;
         goto Cleanup;
     }
-    /* Only a mode set from here on overtakes this flip */
-    OvertakenGeneration = InterlockedCompareExchange64(&Adapter->ScanoutOvertakenGeneration[Queue->VidPnSourceId], 0, 0);
-    ModeSetGeneration = InterlockedCompareExchange64(&Adapter->ScanoutModeSetGeneration[Queue->VidPnSourceId], 0, 0);
     ASSERT(!Queue->PendingReleased);
     Queue->PendingReleased = Entry->FlipReleased;
     Entry->FlipReleased = NULL;
