@@ -556,6 +556,9 @@ DxgkpDisplayWriteInitialMode(
     /* A mode set through ChangeDisplaySettingsEx is dynamic unless the caller saves it */
     if (!Preferred && RequestedMode)
         return;
+    /* The first path belongs to the display of another source, whose settings are not those of this one */
+    if (Adapter->FirstPathKeepsSource && !Bridge->InitialModePending)
+        return;
     HaveMonitorId = Preferred && TargetId != D3DDDI_ID_UNINITIALIZED &&
                     DxgkpDisplayTargetMonitorId(Adapter, TargetId, MonitorId);
     /* Saved settings belong to the monitor they were saved for; another monitor starts at its preferred mode */
@@ -6483,7 +6486,7 @@ DxgkpEnumMonitorPdos(
         VidPn = (PDXGKP_VIDPN)hVidPn;
         /* The desktop display device names the source of the first path */
         if (VidPnSourceId == D3DDDI_ID_UNINITIALIZED && VidPn->NumPaths != 0)
-            VidPnSourceId = VidPn->Paths[0].VidPnSourceId;
+            VidPnSourceId = Adapter->FirstPathKeepsSource ? 0 : VidPn->Paths[0].VidPnSourceId;
         for (PathIndex = 0; PathIndex < VidPn->NumPaths && TargetCount < RTL_NUMBER_OF(Targets); PathIndex++)
         {
             if (VidPn->Paths[PathIndex].VidPnSourceId == VidPnSourceId)

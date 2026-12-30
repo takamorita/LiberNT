@@ -1355,6 +1355,10 @@ struct _DXGKRNL_ADAPTER
     ULONG                       OffDesktopTargets[DXGKRNL_MAX_SOURCE_PRIMARIES];
     ULONG                       OffDesktopTargetMask;
     ULONG                       OffDesktopRefusedMask;
+    /* The source of the only output of the desktop, for its return; and whether the first path stayed on a source other than 0 when the outputs before it left */
+    ULONG                       LoneOutputTarget;
+    ULONG                       LoneOutputSource;
+    BOOLEAN                     FirstPathKeepsSource;
     /* The connection that each source showed or would show as of a rebuild, 0 without one, and the sources that were off */
     ULONG64                     SourceConnectSequences[DXGKRNL_MAX_SOURCE_PRIMARIES];
     ULONG                       OffDesktopRebuiltMask;

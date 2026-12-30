@@ -1234,7 +1234,16 @@ ZwSetValueKey(HANDLE Key, PUNICODE_STRING Name, ULONG TitleIndex, ULONG Type, PV
 static NTSTATUS APIENTRY
 DriverTakesTimings(IN_CONST_HANDLE Context, IN_OUT_PDXGKARG_SETTIMINGSFROMVIDPN Args)
 {
+    ULONG i;
+
     TimingCalls++;
+    for (i = 0; i < Args->PathCount; i++)
+    {
+        ULONG Output = Args->pSetTimingPathInfo[i].VidPnTargetId - TARGET_BASE;
+
+        if (Output < RTL_NUMBER_OF(Update))
+            Update[Output] = Args->pSetTimingPathInfo[i].Input.VidPnPathUpdates;
+    }
     return STATUS_SUCCESS;
 }
 
@@ -1499,7 +1508,7 @@ CheckOrder(PCSTR Case, ULONG First, ULONG Second, ULONG Third)
                    OutputOf(0), OutputOf(1), OutputOf(2), First, Second, Third);
 }
 
-/* One monitor leaves; the others stay in order, and it returns to its source */
+/* One monitor leaves; the others stay on their sources, and it returns to its own */
 static VOID
 LeaveAndReturn(PCSTR Case, const ULONG *Output)
 {
@@ -1509,7 +1518,7 @@ LeaveAndReturn(PCSTR Case, const ULONG *Output)
     {
         Connect(Output[i], FALSE);
         Rebuild();
-        CheckOrder(Case, Output[i == 0], Output[i == 2 ? 1 : 2], MAXULONG);
+        CheckOrder(Case, i == 0 ? MAXULONG : Output[0], i == 1 ? MAXULONG : Output[1], i == 2 ? MAXULONG : Output[2]);
         Connect(Output[i], TRUE);
         Rebuild();
         CheckOrder(Case, Output[0], Output[1], Output[2]);
@@ -1558,7 +1567,7 @@ KeepOutputsInUse(VOID)
         Rebuild();
         Connect(Output[0], FALSE);
         Rebuild();
-        CheckOrder("one monitor is left", Output[2], MAXULONG, MAXULONG);
+        CheckOrder("one monitor is left", MAXULONG, MAXULONG, Output[2]);
         Connect(Output[1], TRUE);
         Rebuild();
         CheckOrder("another one joins it", Output[2], Output[1], MAXULONG);
@@ -1569,11 +1578,72 @@ KeepOutputsInUse(VOID)
         CheckOrder("all three are back", Output[0], Output[1], Output[2]);
         Connect(Output[0], FALSE);
         Rebuild();
-        CheckOrder("two of three are left", Output[1], Output[2], MAXULONG);
+        CheckOrder("two of three are left", MAXULONG, Output[1], Output[2]);
         StopCard("a larger desktop");
     }
     HasRegistry = FALSE;
     Outputs = OUTPUTS;
+}
+
+/* The monitor that stays connected keeps its signal when the first one goes and returns, also when it goes itself meanwhile */
+static VOID
+KeepSignal(VOID)
+{
+    ULONG First, Shown, Left, Calls;
+    ULONG Width, Height;
+
+    Kind = AnySource;
+    for (First = 0; First < OUTPUTS; First++)
+    {
+        StartCard(First, TRUE, 0);
+        Shown = OutputOf(0);
+        Left = OutputOf(1);
+        HOST_CHECK(Shown < OUTPUTS && Left < OUTPUTS && !Adapter.FirstPathKeepsSource);
+
+        Connect(Shown, FALSE);
+        Calls = TimingCalls;
+        Rebuild();
+        HOST_CHECK_MSG(OutputOf(0) == MAXULONG && OutputOf(1) == Left, "the first monitor left: the sources are on outputs %d and %d",
+                       OutputOf(0), OutputOf(1));
+        HOST_CHECK(TimingCalls == Calls + 1);
+        HOST_CHECK_MSG(Update[Left] == DXGK_PATH_UPDATE_UNMODIFIED, "the monitor that is left gets update %u", Update[Left]);
+        HOST_CHECK(Update[Shown] == DXGK_PATH_UPDATE_REMOVED);
+        HOST_CHECK(Adapter.FirstPathKeepsSource);
+        Width = Adapter.CommittedWidth;
+        Height = Adapter.CommittedHeight;
+        Rebuild();
+        HOST_CHECK(OutputOf(0) == MAXULONG && OutputOf(1) == Left && Adapter.FirstPathKeepsSource);
+
+        Connect(Shown, TRUE);
+        Rebuild();
+        HOST_CHECK_MSG(OutputOf(0) == Shown && OutputOf(1) == Left, "the first monitor is back: the sources are on outputs %d and %d",
+                       OutputOf(0), OutputOf(1));
+        HOST_CHECK_MSG(Update[Left] == DXGK_PATH_UPDATE_UNMODIFIED, "the monitor that stayed gets update %u", Update[Left]);
+        HOST_CHECK(Update[Shown] == DXGK_PATH_UPDATE_ADDED);
+        HOST_CHECK(!Adapter.FirstPathKeepsSource);
+
+        /* Switched off, a monitor can look unplugged; its display is still the one that has the desktop */
+        Connect(Shown, FALSE);
+        Rebuild();
+        Connect(Left, FALSE);
+        Rebuild();
+        HOST_CHECK(OutputOf(0) == MAXULONG && OutputOf(1) == MAXULONG && !Adapter.FirstPathKeepsSource);
+        Rebuild();
+        Connect(Left, TRUE);
+        Rebuild();
+        HOST_CHECK_MSG(OutputOf(0) == MAXULONG && OutputOf(1) == Left, "the only monitor is back: the sources are on outputs %d and %d",
+                       OutputOf(0), OutputOf(1));
+        HOST_CHECK_MSG(Adapter.CommittedWidth == Width && Adapter.CommittedHeight == Height, "it was %ux%u and is %ux%u", Width, Height,
+                       Adapter.CommittedWidth, Adapter.CommittedHeight);
+
+        /* Another monitor in its place starts on the first source */
+        Connect(Left, FALSE);
+        Rebuild();
+        Connect(Shown, TRUE);
+        Rebuild();
+        HOST_CHECK(OutputOf(0) == Shown && OutputOf(1) == MAXULONG && !Adapter.FirstPathKeepsSource);
+        StopOutputs("a monitor keeps its signal");
+    }
 }
 
 /* A monitor that goes is announced whatever the other sources show, or its display stays on the desktop */
@@ -1924,10 +1994,8 @@ ForgetStaleModes(VOID)
         /* The monitor leaves */
         Connect(Off, FALSE);
         Rebuild();
-        if (Off == 0)
-            CheckOffDesktopModes("the monitor that is left goes to the first source", 0, 1);
-        else
-            HOST_CHECK_MSG(!DxgkVidPnListsOffDesktopModes(&Adapter, Off), "source %u lists the modes of a monitor that left", Off);
+        HOST_CHECK_MSG(OutputOf(Off ^ 1) == (Off ^ 1), "the monitor that is left is not on source %u", Off ^ 1);
+        HOST_CHECK_MSG(!DxgkVidPnListsOffDesktopModes(&Adapter, Off), "source %u lists the modes of a monitor that left", Off);
 
         /* Another one comes, and the driver does not say what it can show */
         Connect(Off, TRUE);
@@ -2466,6 +2534,7 @@ main(void)
     RestartWithOutputs();
     ThreeOutputs();
     KeepOutputsInUse();
+    KeepSignal();
     AnnounceLostOutput();
     RebuildWhileRemoved();
     OutputOrderRules();

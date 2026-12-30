@@ -3807,6 +3807,57 @@ DxgkpDropKeptModes(
     return Dropped;
 }
 
+/* The only monitor of the desktop went and comes back with nothing connected meanwhile */
+static BOOLEAN
+DxgkpLoneOutputReturns(
+    _In_ PDXGKRNL_ADAPTER Adapter,
+    _In_ PDXGKP_VIDPN Old,
+    _In_ PDXGKP_HOTPLUG_MONITOR_SNAPSHOT Snapshot)
+{
+    return Snapshot->Connected && Snapshot->ExtraCount == 0 && Old->NumPaths == 0 &&
+           Adapter->LoneOutputSource != 0 && Adapter->LoneOutputTarget == Snapshot->TargetId;
+}
+
+/*
+ * Outputs that all stay connected stay on their sources when another one goes.  Moving an output to another source stops its
+ * signal, which a monitor takes seconds to find again.  With an output that is new, the remembered order decides.
+ */
+static VOID
+DxgkpKeepPathSources(
+    _In_ PDXGKRNL_ADAPTER Adapter,
+    _In_ PDXGKP_VIDPN Old,
+    _Inout_ PDXGKP_VIDPN VidPn,
+    _In_ PDXGKP_HOTPLUG_MONITOR_SNAPSHOT Snapshot)
+{
+    D3DDDI_VIDEO_PRESENT_SOURCE_ID Sources[DXGKP_MAX_PATHS];
+    ULONG Used = 0, OldIndex;
+    SIZE_T Index;
+
+    PAGED_CODE();
+    C_ASSERT(DXGKP_MAX_SOURCES <= 32);
+    ASSERT(Old != VidPn);
+    ASSERT(VidPn->NumPaths <= DXGKP_MAX_PATHS);
+    if (DxgkpLoneOutputReturns(Adapter, Old, Snapshot) && VidPn->NumPaths == 1 && Adapter->LoneOutputSource < VidPn->NumSources)
+    {
+        VidPn->Paths[0].VidPnSourceId = Adapter->LoneOutputSource;
+        return;
+    }
+    for (Index = 0; Index < VidPn->NumPaths; Index++)
+    {
+        D3DDDI_VIDEO_PRESENT_TARGET_ID TargetId = VidPn->Paths[Index].VidPnTargetId;
+
+        OldIndex = DxgkpFindUnchangedPath(Adapter, Old, VidPn, TargetId, DxgkpSnapshotConnectSequence(Snapshot, TargetId));
+        if (OldIndex == MAXULONG)
+            return;
+        Sources[Index] = Old->Paths[OldIndex].VidPnSourceId;
+        if (Sources[Index] >= VidPn->NumSources || Sources[Index] >= DXGKP_MAX_SOURCES || (Used & (1UL << Sources[Index])) != 0)
+            return;
+        Used |= 1UL << Sources[Index];
+    }
+    for (Index = 0; Index < VidPn->NumPaths; Index++)
+        VidPn->Paths[Index].VidPnSourceId = Sources[Index];
+}
+
 /*
  * Wire the connected output to a source when the miniport recommended nothing.
  *
@@ -3818,12 +3869,13 @@ DxgkpDropKeptModes(
  * *asks* the driver for an opinion.
  * A driver that answers STATUS_GRAPHICS_NO_RECOMMENDED_FUNCTIONAL_VIDPN, or
  * that publishes neither recommendation DDI, has no opinion, and the caller's
- * own path stands.  Source 0 is the one this implementation drives; see
+ * own path stands.  The desktop output starts on source 0; see
  * DxgkpSnapshotHotPlugMonitor.
  */
 static NTSTATUS
 DxgkpSeedDefaultHotPlugPath(
     _In_ PDXGKRNL_ADAPTER Adapter,
+    _In_ PDXGKP_VIDPN Old,
     _Inout_ PDXGKP_VIDPN VidPn,
     _In_ PDXGKP_HOTPLUG_MONITOR_SNAPSHOT Snapshot)
 {
@@ -3858,6 +3910,7 @@ DxgkpSeedDefaultHotPlugPath(
             VidPn->NumPaths++;
         }
     }
+    DxgkpKeepPathSources(Adapter, Old, VidPn, Snapshot);
 
     if (Adapter->MiniportContext != NULL &&
         !Adapter->MiniportContext->IsDisplayOnlyDriver &&
@@ -4375,6 +4428,7 @@ DxgkpVidPnRebuildForHotPlugGeneration(
     BOOLEAN OutputDriven = FALSE;
     BOOLEAN PathHeldOff = FALSE;
     BOOLEAN OutputLost = FALSE;
+    BOOLEAN SystemChoosesSources = FALSE;
     DXGK_HOTPLUG_OUTPUT_ORDER PreviousOrder;
     SIZE_T OutputPaths, KeptPaths;
     ULONG OffDesktopTargets[DXGKRNL_MAX_SOURCE_PRIMARIES], OffDesktopTargetMask = 0, OffDesktop;
@@ -4447,12 +4501,14 @@ DxgkpVidPnRebuildForHotPlugGeneration(
         goto Cleanup;
     Status = DxgkpRecommendHotPlugCandidate(Adapter, CandidateObject, Snapshot,
                                             DxgkpFindUnchangedPath(Adapter, (PDXGKP_VIDPN)OldVidPn, CandidateObject, Snapshot->TargetId,
-                                                                   Snapshot->ChildConnectSequence) != MAXULONG);
+                                                                   Snapshot->ChildConnectSequence) != MAXULONG ||
+                                            DxgkpLoneOutputReturns(Adapter, (PDXGKP_VIDPN)OldVidPn, Snapshot));
     if (!NT_SUCCESS(Status))
         goto Cleanup;
     /* Only now, once the driver has had the empty topology it is entitled to
      * and declined to fill it, does dxgkrnl wire the output itself. */
-    Status = DxgkpSeedDefaultHotPlugPath(Adapter, CandidateObject, Snapshot);
+    SystemChoosesSources = CandidateObject->NumPaths == 0;
+    Status = DxgkpSeedDefaultHotPlugPath(Adapter, (PDXGKP_VIDPN)OldVidPn, CandidateObject, Snapshot);
     if (!NT_SUCCESS(Status))
         goto Cleanup;
     {
@@ -4562,6 +4618,14 @@ DxgkpVidPnRebuildForHotPlugGeneration(
     Adapter->CommittedHeight = CommitResult.CommittedHeight;
     Adapter->VidPnCommitted = CommitResult.VidPnCommitted;
     Adapter->HeadlessDesktop = CommitResult.HeadlessDesktop;
+    Adapter->FirstPathKeepsSource = SystemChoosesSources && !PathHeldOff && CandidateObject->NumPaths != 0 &&
+                                    CandidateObject->Paths[0].VidPnSourceId != 0;
+    if (Snapshot->Connected)
+    {
+        Adapter->LoneOutputTarget = Snapshot->TargetId;
+        Adapter->LoneOutputSource = Adapter->FirstPathKeepsSource && CandidateObject->NumPaths == 1 ?
+                                    CandidateObject->Paths[0].VidPnSourceId : 0;
+    }
     MonitorArrived = DxgkHotPlugWorkCoreMonitorArrived(Snapshot->Connected, Adapter->MonitorEventValid,
                                                        Adapter->MonitorEventChildUid, Adapter->MonitorEventConnectSequence,
                                                        Snapshot->ChildUid, Snapshot->ChildConnectSequence,
