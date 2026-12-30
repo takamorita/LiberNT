@@ -464,7 +464,6 @@ private:
     CHdaAdapter *m_Adapter;
     ULONG m_Index;
     BOOLEAN m_Render;
-    PPORTWAVERT m_Port;
     ULONG m_RangeCount;
     KSDATARANGE_AUDIO m_Ranges[HDA_MAX_DATA_RANGES];
     PKSDATARANGE m_RangePointers[HDA_MAX_DATA_RANGES];
@@ -475,7 +474,7 @@ private:
 };
 
 CHdaWaveRT::CHdaWaveRT(CHdaAdapter *Adapter, ULONG Index)
-    : m_Adapter(Adapter), m_Index(Index), m_Port(NULL), m_RangeCount(0)
+    : m_Adapter(Adapter), m_Index(Index), m_RangeCount(0)
 {
     m_Adapter->AddRef();
     m_Render = m_Adapter->Endpoint(Index)->Info.Render != 0;
@@ -484,8 +483,6 @@ CHdaWaveRT::CHdaWaveRT(CHdaAdapter *Adapter, ULONG Index)
 
 CHdaWaveRT::~CHdaWaveRT()
 {
-    if (m_Port != NULL)
-        m_Port->Release();
     m_Adapter->Release();
 }
 
@@ -644,9 +641,7 @@ STDMETHODIMP_(NTSTATUS) CHdaWaveRT::Init(PUNKNOWN UnknownAdapter, PRESOURCELIST 
 {
     UNREFERENCED_PARAMETER(UnknownAdapter);
     UNREFERENCED_PARAMETER(ResourceList);
-    ASSERT(m_Port == NULL);
-    m_Port = Port;
-    m_Port->AddRef();
+    UNREFERENCED_PARAMETER(Port);
     return STATUS_SUCCESS;
 }
 
