@@ -147,6 +147,27 @@ int main(void)
     CHECK(Node[first].transmit == transmit && Node[second].transmit == transmit, "infoframes 0x%x and 0x%x after the return",
           Node[first].transmit, Node[second].transmit);
 
+    /* The first monitor leaves, and the mode set that follows disconnects the second one for a moment */
+    Node[first].connected = Node[second].connected = 0;
+    HdaCodecUnsolicited(codec, (uint32_t)TAG << 26);
+    Node[second].connected = 1;
+    ResetPort(second);
+    HdaCodecUnsolicited(codec, (uint32_t)TAG << 26);
+    CHECK(Node[second].select == 1, "the second monitor moves to converter %u", Node[second].select);
+    CHECK(Node[second].transmit == transmit, "the second port sends infoframes 0x%x after its return", Node[second].transmit);
+    Node[first].connected = 1;
+    HdaCodecUnsolicited(codec, (uint32_t)TAG << 26);
+    CHECK(Node[first].select == 0 && Node[second].select == 1, "the ports use converters %u and %u after both returned",
+          Node[first].select, Node[second].select);
+    /* With the first one gone for good, another port gets its converter */
+    Node[first].connected = 0;
+    Node[FIRST_PORT + 2].connected = 1;
+    HdaCodecUnsolicited(codec, (uint32_t)TAG << 26);
+    CHECK(Node[FIRST_PORT + 2].select == 0 && Node[second].select == 1, "the third port uses converter %u", Node[FIRST_PORT + 2].select);
+    Node[FIRST_PORT + 2].connected = 0;
+    Node[first].connected = 1;
+    HdaCodecUnsolicited(codec, (uint32_t)TAG << 26);
+
     /* A stopped endpoint gets its converter back as well, but nothing starts to play */
     HdaCodecStreamStop(codec, 1);
     ResetPort(second);
