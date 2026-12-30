@@ -121,15 +121,11 @@ EjectGraphicsCodec(PFDO_CONTEXT fdoCtx) {
     SklHdAudBusPrint(DEBUG_LEVEL_INFO, DBG_INIT,
         "Ejecting Gfx Codec\n");
 
-    WdfInterruptAcquireLock(fdoCtx->Interrupt);
-
+    /* The child list has a lock of its own, which may not be taken under the interrupt lock */
     if (!NT_SUCCESS(WdfChildListUpdateChildDescriptionAsMissing(WdfFdoGetDefaultChildList(fdoCtx->WdfDevice), &description.Header))) {
         SklHdAudBusPrint(DEBUG_LEVEL_ERROR, DBG_PNP, "WdfChildListUpdateChildDescriptionAsMissing failed\n");
     }
     //Don't null FdoContext to allow SGPC Audio driver to unregister callbacks / events and cleanup
-
-    WdfInterruptReleaseLock(fdoCtx->Interrupt);
-
 }
 
 void
