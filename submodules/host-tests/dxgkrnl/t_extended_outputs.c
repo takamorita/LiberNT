@@ -27,6 +27,7 @@ typedef enum _DRIVER_KIND
     TimesFirstAlone,       /* the same, and times the first one only as the only path */
     PinnedPathOnly,        /* nvlddmkm: an unpinned source gets its modes, a pinned source on a pinned path its timings, none preferred */
     PinnedOnly,            /* with several outputs, times pinned sources only */
+    UnpinnedAlone,         /* times an output that runs alone only while its source is not pinned */
     AnySource,             /* times every output at once */
     OneOutput,             /* the same, but accepts one output only */
     FailsForSeveral        /* fails for several outputs */
@@ -278,6 +279,8 @@ DriverTimes(PDXGKP_VIDPN v, const D3DKMDT_VIDPN_PRESENT_PATH *Path, ULONG t)
                    Path->ContentTransformation.Rotation != D3DKMDT_VPPR_UNPINNED;
         case PinnedOnly:
             return Pinned || v->NumPaths == 1;
+        case UnpinnedAlone:
+            return !Pinned || v->NumPaths > 1;
         default:
             return TRUE;
     }
@@ -399,6 +402,11 @@ DriverSetTimings(IN_CONST_HANDLE Context, IN_OUT_PDXGKARG_SETTIMINGSFROMVIDPN Ar
         const D3DKMDT_VIDPN_SOURCE_MODE *Source = PinnedSource(v, v->Paths[i].VidPnSourceId);
         TIMED_OUTPUT *Output = &TimedOutput[Timed];
 
+        if (Args->pSetTimingPathInfo[i].Input.VidPnPathUpdates == DXGK_PATH_UPDATE_REMOVED)
+        {
+            Update[Target - TARGET_BASE] = DXGK_PATH_UPDATE_REMOVED;
+            continue;
+        }
         HOST_CHECK(Timing != NULL);
         HOST_CHECK(Source != NULL);
         if (Timing == NULL || Source == NULL)
@@ -2353,6 +2361,50 @@ QueryOffDesktopParts(VOID)
     Outputs = OUTPUTS;
 }
 
+/* An output that keeps its mode is told so when another one changes */
+static VOID
+UnchangedOutputs(VOID)
+{
+    DXGKP_DISPLAY_COMMIT_RESULT Result;
+    PDXGKP_VIDPN v;
+    ULONG First, Second;
+
+    LinkAnswer[0] = LinkAnswer[1] = LinkConfigurationSucceeded;
+    StartOutputs(AnySource, 2);
+    CommitAgain("two new outputs", DXGK_PATH_UPDATE_ADDED, DXGK_PATH_UPDATE_ADDED);
+    v = (PDXGKP_VIDPN)Adapter.VidPn;
+    First = v->Paths[0].VidPnTargetId - TARGET_BASE;
+    Second = v->Paths[1].VidPnTargetId - TARGET_BASE;
+
+    HOST_CHECK(SetMode(1, 640, 60) == STATUS_SUCCESS);
+    HOST_CHECK_MSG(Update[First] == DXGK_PATH_UPDATE_UNMODIFIED && Update[Second] == DXGK_PATH_UPDATE_MODIFIED,
+                   "the second output changes its mode: sent as %d and %d", Update[First], Update[Second]);
+    HOST_CHECK(SetMode(0, 640, 60) == STATUS_SUCCESS);
+    HOST_CHECK_MSG(Update[First] == DXGK_PATH_UPDATE_MODIFIED && Update[Second] == DXGK_PATH_UPDATE_UNMODIFIED,
+                   "the first output changes its mode: sent as %d and %d", Update[First], Update[Second]);
+
+    v = (PDXGKP_VIDPN)Adapter.VidPn;
+    v->NumPaths = 1;
+    HOST_CHECK(DxgkDisplayCommitVidPn(&Adapter) == STATUS_SUCCESS);
+    HOST_CHECK_MSG(Update[Second] == DXGK_PATH_UPDATE_REMOVED, "the second output leaves: sent as %d", Update[Second]);
+    HOST_CHECK(DxgkDisplayCommitVidPn(&Adapter) == STATUS_SUCCESS);
+    HOST_CHECK_MSG(Update[First] == DXGK_PATH_UPDATE_MODIFIED, "nothing changes: sent as %d", Update[First]);
+
+    /* A rebuild after the monitors changed */
+    v->KeepsMode[0] = TRUE;
+    v->KeptTiming[0] = PinnedTarget(v, First)->VideoSignalInfo;
+    HOST_CHECK(DxgkpCommitHotPlugCandidate(&Adapter, v, &Result) == STATUS_SUCCESS);
+    HOST_CHECK_MSG(Update[First] == DXGK_PATH_UPDATE_UNMODIFIED, "a rebuild changes nothing: sent as %d", Update[First]);
+    HOST_CHECK(DxgkDisplayCommitVidPn(&Adapter) == STATUS_SUCCESS);
+    HOST_CHECK_MSG(Update[First] == DXGK_PATH_UPDATE_MODIFIED, "set again after the rebuild: sent as %d", Update[First]);
+    v->KeepsMode[0] = FALSE;
+    HOST_CHECK(DxgkpCommitHotPlugCandidate(&Adapter, v, &Result) == STATUS_SUCCESS);
+    HOST_CHECK_MSG(Update[First] == DXGK_PATH_UPDATE_MODIFIED, "the monitor is connected again: sent as %d", Update[First]);
+    v->NumPaths = 2;
+    LinkAnswer[0] = LinkAnswer[1] = ConnectionStatusUninitialized;
+    StopOutputs("unchanged outputs");
+}
+
 /* An output is given up for its own failures only, and a commit without it does not forget them */
 static VOID
 FailingLinks(VOID)
@@ -2421,6 +2473,7 @@ main(void)
     ListModesOffDesktop();
     ForgetStaleModes();
     QueryOffDesktopParts();
+    UnchangedOutputs();
     FailingLinks();
     for (Kind = ListsOneOutput; Kind <= AnySource; Kind++)
     {

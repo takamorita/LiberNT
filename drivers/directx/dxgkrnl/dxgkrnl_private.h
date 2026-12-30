@@ -627,6 +627,19 @@ typedef struct _DXGKRNL_POWER_COMPONENT
 /* VidPN sources whose gamma is tracked (matches DXGKP_MAX_SOURCES). */
 /* Paths one commit can time (DXGKP_MAX_PATHS). */
 #define DXGKP_MAX_COMMITTED_TARGETS 16
+
+/* What the miniport was last given for an output */
+typedef struct _DXGKP_COMMITTED_OUTPUT
+{
+    BOOLEAN Valid;
+    D3DDDI_VIDEO_PRESENT_SOURCE_ID SourceId;
+    D3DKMDT_VIDPN_SOURCE_MODE Source;
+    D3DKMDT_VIDEO_SIGNAL_INFO Timing;
+    D3DKMDT_VIDPN_PRESENT_PATH_SCALING Scaling;
+    D3DKMDT_VIDPN_PRESENT_PATH_ROTATION Rotation;
+    D3DKMDT_WIRE_FORMAT_AND_PREFERENCE WireFormat;
+    D3DDDI_OUTPUT_WIRE_COLOR_SPACE_TYPE WireColorSpace;
+} DXGKP_COMMITTED_OUTPUT, *PDXGKP_COMMITTED_OUTPUT;
 /* Sources and methods per source kept from the committed VidPN; the same
  * bounds as the VidPN object's (DXGKP_MAX_SOURCES,
  * DXGKP_MAX_MULTISAMPLING_METHODS in vidpn.h). */
@@ -1542,6 +1555,7 @@ struct _DXGKRNL_ADAPTER
     D3DDDI_VIDEO_PRESENT_TARGET_ID CommittedTargetIds[DXGKP_MAX_COMMITTED_TARGETS];
     ULONG                       CommittedTargetCount;
     BOOLEAN                     CommittedLinkFailed[DXGKP_MAX_COMMITTED_TARGETS];
+    DXGKP_COMMITTED_OUTPUT      CommittedOutputs[DXGKP_MAX_COMMITTED_TARGETS];
 
     /* Multisampling methods the miniport assigned to each source of the
      * committed VidPN (pfnAssignMultisamplingMethodSet), for

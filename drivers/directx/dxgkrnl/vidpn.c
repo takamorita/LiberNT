@@ -1345,7 +1345,7 @@ DxgkpNormalizeSourceMode(
     }
 }
 
-static BOOLEAN
+BOOLEAN
 DxgkpAreEquivalentSourceModes(
     _In_ CONST D3DKMDT_VIDPN_SOURCE_MODE *Left,
     _In_ CONST D3DKMDT_VIDPN_SOURCE_MODE *Right)
@@ -3760,6 +3760,34 @@ DxgkpKeepUnchangedModes(
     }
 }
 
+static VOID
+DxgkpUnpinHotPlugCandidatePaths(
+    _Inout_ PDXGKP_VIDPN VidPn)
+{
+    SIZE_T Index;
+
+    (VOID)DxgkpUnpinHotPlugCandidateModes(VidPn);
+    for (Index = 0; Index < VidPn->NumPaths; Index++)
+    {
+        VidPn->Paths[Index].ContentTransformation.Scaling = D3DKMDT_VPPS_UNPINNED;
+        VidPn->Paths[Index].ContentTransformation.Rotation = D3DKMDT_VPPR_UNPINNED;
+    }
+}
+
+/* Leaves the driver free to list its modes, of which the commit picks the timings in use */
+static BOOLEAN
+DxgkpUnpinKeptModes(
+    _Inout_ PDXGKP_VIDPN VidPn)
+{
+    SIZE_T Index;
+
+    for (Index = 0; Index < VidPn->NumPaths && !VidPn->KeepsMode[Index]; Index++);
+    if (Index == VidPn->NumPaths)
+        return FALSE;
+    DxgkpUnpinHotPlugCandidatePaths(VidPn);
+    return TRUE;
+}
+
 static BOOLEAN
 DxgkpDropKeptModes(
     _Inout_ PDXGKP_VIDPN VidPn)
@@ -3774,15 +3802,9 @@ DxgkpDropKeptModes(
         VidPn->KeepsMode[Index] = FALSE;
         Dropped = TRUE;
     }
-    if (!Dropped)
-        return FALSE;
-    (VOID)DxgkpUnpinHotPlugCandidateModes(VidPn);
-    for (Index = 0; Index < VidPn->NumPaths; Index++)
-    {
-        VidPn->Paths[Index].ContentTransformation.Scaling = D3DKMDT_VPPS_UNPINNED;
-        VidPn->Paths[Index].ContentTransformation.Rotation = D3DKMDT_VPPR_UNPINNED;
-    }
-    return TRUE;
+    if (Dropped)
+        DxgkpUnpinHotPlugCandidatePaths(VidPn);
+    return Dropped;
 }
 
 /*
@@ -4287,7 +4309,14 @@ DxgkpCommitHotPlugCandidate(
     NTSTATUS Status;
 
     PAGED_CODE();
+    VidPn->LeavesUnchanged = TRUE;
     Status = DxgkpDisplayCommitVidPnCandidate(Adapter, (D3DKMDT_HVIDPN)VidPn, CommitResult);
+    /* A driver may list no timing for an output that comes with a pinned source mode */
+    if (Status == STATUS_GRAPHICS_VIDPN_MODALITY_NOT_SUPPORTED && DxgkpUnpinKeptModes(VidPn))
+    {
+        DXGKRNL_WARN("DxgkVidPnRebuildForHotPlug: asking for the timings in use without pinned modes\n");
+        Status = DxgkpDisplayCommitVidPnCandidate(Adapter, (D3DKMDT_HVIDPN)VidPn, CommitResult);
+    }
     if (!NT_SUCCESS(Status) && Status != STATUS_DELETE_PENDING && Status != STATUS_DEVICE_REMOVED &&
         DxgkpDropKeptModes(VidPn))
     {
@@ -4313,6 +4342,7 @@ DxgkpCommitHotPlugCandidate(
                      "committing a mode the adapter offers\n");
         Status = DxgkpDisplayCommitVidPnCandidate(Adapter, (D3DKMDT_HVIDPN)VidPn, CommitResult);
     }
+    VidPn->LeavesUnchanged = FALSE;
     return Status;
 }
 

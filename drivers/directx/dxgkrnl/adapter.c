@@ -19108,6 +19108,7 @@ FailPowerDown:
                     IoInvalidateDeviceState(Adapter->PhysicalDeviceObject);
                     goto CompletePowerIrp;
                 }
+                DxgkDisplayMarkLinksLost(Adapter);
                 DxgkUnblockInterruptCallbacks(Adapter);
                 InterlockedExchange(&Adapter->SubmitDmaStopping, 0);
                 DxgkPresentResume(Adapter);

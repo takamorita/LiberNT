@@ -1471,6 +1471,54 @@ DxgkpFindTargetModeOfSize(
     return Best != ~0ULL;
 }
 
+/* The pinned modes and the settings of a path, as the miniport is given them */
+static VOID
+DxgkpDescribeCommittedOutput(
+    _In_ PDXGKP_VIDPN VidPn,
+    _In_ SIZE_T PathIndex,
+    _In_ CONST DXGK_SET_TIMING_PATH_INFO *Timing,
+    _Out_ PDXGKP_COMMITTED_OUTPUT Output)
+{
+    CONST D3DKMDT_VIDPN_PRESENT_PATH *Path = &VidPn->Paths[PathIndex];
+    ULONG Slot = DxgkVidPnTargetIndexFromId(VidPn, Path->VidPnTargetId);
+    PDXGKP_VIDPN_SOURCE_MODESET Sources = Path->VidPnSourceId < DXGKP_MAX_SOURCES ? VidPn->SourceModeSets[Path->VidPnSourceId] : NULL;
+    PDXGKP_VIDPN_TARGET_MODESET Targets = Slot != MAXULONG ? VidPn->TargetModeSets[Slot] : NULL;
+    SIZE_T Source, Target;
+
+    ASSERT(PathIndex < VidPn->NumPaths);
+    RtlZeroMemory(Output, sizeof(*Output));
+    if (Sources == NULL || Targets == NULL)
+        return;
+    for (Source = 0; Source < Sources->NumModes && Sources->Modes[Source].Id != Sources->PinnedModeId; Source++);
+    for (Target = 0; Target < Targets->NumModes && Targets->Modes[Target].Id != Targets->PinnedModeId; Target++);
+    if (Source == Sources->NumModes || Target == Targets->NumModes)
+        return;
+    Output->Valid = TRUE;
+    Output->SourceId = Path->VidPnSourceId;
+    Output->Source = Sources->Modes[Source];
+    Output->Timing = Targets->Modes[Target].VideoSignalInfo;
+    Output->Scaling = Path->ContentTransformation.Scaling;
+    Output->Rotation = Path->ContentTransformation.Rotation;
+    Output->WireFormat = Timing->SelectedWireFormat;
+    Output->WireColorSpace = Timing->OutputWireColorSpace;
+}
+
+static BOOLEAN
+DxgkpCommittedOutputUnchanged(
+    _In_ CONST DXGKP_COMMITTED_OUTPUT *Old,
+    _In_ CONST DXGKP_COMMITTED_OUTPUT *New)
+{
+    /* A custom scaling has more to it than its name */
+    return Old->Valid && New->Valid &&
+           Old->SourceId == New->SourceId &&
+           Old->Scaling == New->Scaling && New->Scaling != D3DKMDT_VPPS_CUSTOM &&
+           Old->Rotation == New->Rotation &&
+           Old->WireFormat.Value == New->WireFormat.Value &&
+           Old->WireColorSpace == New->WireColorSpace &&
+           DxgkpAreEquivalentSourceModes(&Old->Source, &New->Source) &&
+           DxgkpSignalInfoEqual(&Old->Timing, &New->Timing);
+}
+
 static VOID
 DxgkpFindDefaultTargetMode(
     _In_ PDXGKP_VIDPN_TARGET_MODESET TgtSet,
@@ -4370,7 +4418,7 @@ DxgkpDisplayCommitVidPnCandidateWithTarget(
                 Status = STATUS_GRAPHICS_VIDPN_MODALITY_NOT_SUPPORTED;
                 goto Cleanup;
             }
-            if (!Clone && !VidPn->KeepsMode[i])
+            if (!Clone && (!VidPn->KeepsMode[i] || !DxgkpSourceIsPinned(VidPn, PathSource)))
                 DxgkpPinExtraSourceMode(VidPn, PathSource, PathWidth, PathHeight);
             DXGKRNL_TRACE("DxgkpCommitVidPnToMiniport: path %Iu source %u target %u "
                           "pinned %ux%u%s\n", i, PathSource, VidPn->Paths[i].VidPnTargetId,
@@ -4404,8 +4452,10 @@ DxgkpDisplayCommitVidPnCandidateWithTarget(
             VidPn->TargetModeSets[PathTarget]->NumModes == 0 ||
             VidPn->TargetModeSets[PathTarget]->PinnedModeId == (UINT)-1)
         {
-            DXGKRNL_WARN("DxgkpCommitVidPnToMiniport: output %u has no timing; nothing is set\n",
-                         VidPn->Paths[i].VidPnTargetId);
+            DXGKRNL_WARN("DxgkpCommitVidPnToMiniport: output %u on source %u has no timing (%Iu paths, scaling %d, "
+                         "rotation %d); nothing is set\n", VidPn->Paths[i].VidPnTargetId, VidPn->Paths[i].VidPnSourceId,
+                         VidPn->NumPaths, VidPn->Paths[i].ContentTransformation.Scaling,
+                         VidPn->Paths[i].ContentTransformation.Rotation);
             Status = STATUS_GRAPHICS_VIDPN_MODALITY_NOT_SUPPORTED;
             goto Cleanup;
         }
@@ -4463,8 +4513,11 @@ DxgkpDisplayCommitVidPnCandidateWithTarget(
         DXGK_SET_TIMING_PATH_INFO TimingPaths[DXGKP_MAX_PATHS + DXGKP_MAX_COMMITTED_TARGETS];
         ULONG TimingCount = 0;
         ULONG Old;
+        ULONG UnchangedCount = 0;
+        BOOLEAN Unchanged[DXGKP_MAX_PATHS];
 
         C_ASSERT(DXGKP_MAX_COMMITTED_TARGETS >= DXGKP_MAX_PATHS);
+        RtlZeroMemory(Unchanged, sizeof(Unchanged));
         RtlZeroMemory(&TimingArgs, sizeof(TimingArgs));
         RtlZeroMemory(&TimingResults, sizeof(TimingResults));
         RtlZeroMemory(TimingPaths, sizeof(TimingPaths));
@@ -4479,12 +4532,16 @@ DxgkpDisplayCommitVidPnCandidateWithTarget(
             DXGK_SET_TIMING_PATH_INFO *Timing = &TimingPaths[TimingCount++];
             D3DDDI_VIDEO_PRESENT_TARGET_ID TargetId = VidPn->Paths[i].VidPnTargetId;
             BOOLEAN WasTimed = FALSE;
+            ULONG Before = 0;
 
             for (Old = 0; Old < Adapter->CommittedTargetCount; Old++)
             {
                 /* A target whose link failed is timed as a new one */
                 if (Adapter->CommittedTargetIds[Old] == TargetId && !Adapter->CommittedLinkFailed[Old])
+                {
                     WasTimed = TRUE;
+                    Before = Old;
+                }
             }
             Timing->VidPnTargetId = TargetId;
             /* HDR where it was asked for and the whole chain carries it. */
@@ -4510,6 +4567,15 @@ DxgkpDisplayCommitVidPnCandidateWithTarget(
                                                             DxgkpPinnedWireFormats(VidPn, TargetId)))
             {
                 Timing->SelectedWireFormat = Adapter->FirmwareWireFormat;
+            }
+            /* A monitor that was connected again needs its link set up, even in the same mode */
+            if (WasTimed && VidPn->KeepsMode[i] && !Timing->Input.PreserveInherited)
+            {
+                DXGKP_COMMITTED_OUTPUT Output;
+
+                DxgkpDescribeCommittedOutput(VidPn, i, Timing, &Output);
+                Unchanged[i] = DxgkpCommittedOutputUnchanged(&Adapter->CommittedOutputs[Before], &Output);
+                UnchangedCount += Unchanged[i];
             }
         }
         for (Old = 0; Old < Adapter->CommittedTargetCount; Old++)
@@ -4544,6 +4610,26 @@ DxgkpDisplayCommitVidPnCandidateWithTarget(
             TimingCount = 1;
         }
 
+        /* An output that stays as it is keeps its picture while another one changes.  A call that changes none of
+         * them sets all of them again, unless it only follows the monitors. */
+        for (i = 0; (UnchangedCount != TimingCount || VidPn->LeavesUnchanged) && i < VidPn->NumPaths; i++)
+        {
+            if (Unchanged[i])
+                TimingPaths[i].Input.VidPnPathUpdates = DXGK_PATH_UPDATE_UNMODIFIED;
+        }
+        for (i = 0; i < TimingCount; i++)
+        {
+            DXGKP_COMMITTED_OUTPUT Output;
+
+            RtlZeroMemory(&Output, sizeof(Output));
+            if (TimingPaths[i].Input.VidPnPathUpdates != DXGK_PATH_UPDATE_REMOVED)
+                DxgkpDescribeCommittedOutput(VidPn, i, &TimingPaths[i], &Output);
+            DXGKRNL_INFO("SET_TIMINGS: adapter %p target=%u update=%u source=%u %ux%u timing %ux%u\n", Adapter,
+                         TimingPaths[i].VidPnTargetId, (UINT)TimingPaths[i].Input.VidPnPathUpdates, Output.SourceId,
+                         (UINT)Output.Source.Format.Graphics.PrimSurfSize.cx, (UINT)Output.Source.Format.Graphics.PrimSurfSize.cy,
+                         (UINT)Output.Timing.ActiveSize.cx, (UINT)Output.Timing.ActiveSize.cy);
+        }
+
         TimingArgs.hFunctionalVidPn = (D3DKMDT_HVIDPN)VidPn;
         TimingArgs.SetFlags.Value = 0;
         TimingArgs.pResultsFlags = &TimingResults;
@@ -4558,6 +4644,8 @@ DxgkpDisplayCommitVidPnCandidateWithTarget(
             Status = STATUS_DELETE_PENDING;
             goto Cleanup;
         }
+        /* After a failure nothing is known to be as it was */
+        RtlZeroMemory(Adapter->CommittedOutputs, sizeof(Adapter->CommittedOutputs));
         _SEH2_TRY
         {
             Status = SetTimingsCallback(
@@ -4602,6 +4690,7 @@ DxgkpDisplayCommitVidPnCandidateWithTarget(
             ASSERT(TimingPaths[i].VidPnTargetId == VidPn->Paths[i].VidPnTargetId);
             Adapter->CommittedLinkFailed[Adapter->CommittedTargetCount] =
                 TimingPaths[i].TargetState.ConnectionStatus == LinkConfigurationFailed;
+            DxgkpDescribeCommittedOutput(VidPn, i, &TimingPaths[i], &Adapter->CommittedOutputs[Adapter->CommittedTargetCount]);
             Adapter->CommittedTargetIds[Adapter->CommittedTargetCount++] = VidPn->Paths[i].VidPnTargetId;
         }
         DxgkpRecordCommittedMultisampling(Adapter, VidPn, TopologyEmpty);
@@ -4713,6 +4802,7 @@ DxgkpDisplayCommitVidPnCandidateWithTarget(
         }
         Adapter->CommittedTargetCount = 0;
         RtlZeroMemory(Adapter->CommittedLinkFailed, sizeof(Adapter->CommittedLinkFailed));
+        RtlZeroMemory(Adapter->CommittedOutputs, sizeof(Adapter->CommittedOutputs));
         for (i = 0; !TopologyEmpty && i < VidPn->NumPaths; i++)
             Adapter->CommittedTargetIds[Adapter->CommittedTargetCount++] = VidPn->Paths[i].VidPnTargetId;
         if (TopologyEmpty)

@@ -24,11 +24,12 @@ static DEVICE_OBJECT Pdo;
 static PDEVICE_OBJECT Fdo;
 static PDXGKRNL_ADAPTER Adapter;
 static NTSTATUS LowerStatus, KmdStatus, SuspendStatus, ResumeStatus, PrepareStatus;
-static ULONG LowerCalls, KmdCalls, Invalidations, Completions;
+static ULONG LowerCalls, KmdCalls, Invalidations, Completions, LostLinks;
 
 NTSTATUS DxgkContextInit(VOID) { return STATUS_SUCCESS; }
 VOID DxgkDebugInit(VOID) { }
 VOID DxgkDisplayInitializeGlobals(VOID) { }
+VOID DxgkDisplayMarkLinksLost(PDXGKRNL_ADAPTER Target) { LostLinks++; }
 VOID DxgkpInitializeCoreInterface(VOID) { }
 NTSTATUS DxgkpMms2Initialize(VOID) { return STATUS_SUCCESS; }
 BOOLEAN DxgkDisplayDispatchPnp(PDEVICE_OBJECT DeviceObject, PIRP Irp, PNTSTATUS Status) { return FALSE; }
@@ -148,7 +149,7 @@ static PIRP NewPowerIrp(DEVICE_POWER_STATE State)
 
     Stack->Parameters.Power.Type = DevicePowerState;
     Stack->Parameters.Power.State.DeviceState = State;
-    LowerCalls = KmdCalls = Invalidations = Completions = 0;
+    LowerCalls = KmdCalls = Invalidations = Completions = LostLinks = 0;
     return Irp;
 }
 

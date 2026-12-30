@@ -335,6 +335,8 @@ typedef struct _DXGKP_VIDPN
     /* Paths whose monitor keeps the source mode pinned for it and this timing. */
     BOOLEAN                         KeepsMode[DXGKP_MAX_PATHS];
     D3DKMDT_VIDEO_SIGNAL_INFO       KeptTiming[DXGKP_MAX_PATHS];
+    /* Outputs that nothing changes are left alone even when none changes */
+    BOOLEAN                         LeavesUnchanged;
 
     /* ---- Per-source mode sets ---- */
     /* Pointer array: SourceModeSets[i] is heap-allocated for each active source.
@@ -456,6 +458,11 @@ DxgkVidPnEnsurePinnedSourceMode(
     _In_ D3DDDI_VIDEO_PRESENT_SOURCE_ID SourceId,
     _In_ UINT FallbackWidth,
     _In_ UINT FallbackHeight);
+
+BOOLEAN
+DxgkpAreEquivalentSourceModes(
+    _In_ CONST D3DKMDT_VIDPN_SOURCE_MODE *Left,
+    _In_ CONST D3DKMDT_VIDPN_SOURCE_MODE *Right);
 
 /* The preferred timing the monitor on TargetId describes in its own descriptor, or NULL. */
 CONST D3DKMDT_VIDEO_SIGNAL_INFO *
