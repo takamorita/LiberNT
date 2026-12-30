@@ -96,6 +96,7 @@ int main(void)
     StartInD3();
     HOST_CHECK(SetPower(PowerDeviceD0) == STATUS_SUCCESS);
     HOST_CHECK(Open() && !PnpFailed() && !Invalidations && KmdCalls == 1 && Adapter->DevicePowerState == PowerDeviceD0);
+    HOST_CHECK_MSG(LostLinks == 1, "the outputs are not set up again after D3");
 
     StartInD3();
     LowerStatus = STATUS_NO_SUCH_DEVICE;
