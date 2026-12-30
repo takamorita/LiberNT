@@ -914,7 +914,7 @@ void
 HdaCodecUnsolicited(HDACODEC *Codec, uint32_t Response)
 {
     if (Codec->display.slotcount != 0 && (int)(Response >> 26) == Codec->display.tag)
-        hdacodec_display_rescan(Codec);
+        hdacodec_display_rescan(Codec, 1);
     else
         hdaa_unsol_intr(&Codec->afg, Response);
     hdacodec_keep_silence(Codec);
