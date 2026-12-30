@@ -42,6 +42,14 @@ EngpDisplayLeavesDesktop(BOOL bRemoved, BOOL bAnswered, ULONG ulMonitor)
     return bRemoved || (bAnswered && ulMonitor == 0);
 }
 
+/* A display takes over the mode its driver runs when the driver announces one or runs another than the desktop has.
+ * One that shows the desktop scaled always runs another. */
+static __inline BOOL
+EngpDisplayTakesDriverMode(BOOL bAnnounced, BOOL bScaled, BOOL bSameMode)
+{
+    return bAnnounced || (!bScaled && !bSameMode);
+}
+
 /* A device removed, or about to be, under one display of several only takes that display off the desktop */
 static __inline BOOL
 EngpRemovalDetachesDisplay(BOOL bOnDesktop, ULONG cDisplays)
