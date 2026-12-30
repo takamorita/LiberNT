@@ -176,6 +176,16 @@ static VOID DxgkHotPlugWorkTestDisplayOnlySources(VOID)
     ok_bool_false(DxgkHotPlugWorkCoreSourcePresentsGdi(1, FALSE, FALSE), "a further source of an adapter without the desktop is left to the compositor");
 }
 
+static VOID DxgkHotPlugWorkTestSeatSources(VOID)
+{
+    ok_bool_true(DxgkHotPlugWorkCoreSessionMayUseSource(0, 0, 1), "a source without a seat goes to the first session");
+    ok_bool_true(DxgkHotPlugWorkCoreSessionMayUseSource(0, 1, 1), "a source without a seat serves the console");
+    ok_bool_false(DxgkHotPlugWorkCoreSessionMayUseSource(0, 1, 2), "a source without a seat serves no other session");
+    ok_bool_false(DxgkHotPlugWorkCoreSessionMayUseSource(2, 0, 1), "the first session leaves the source of a seat alone");
+    ok_bool_false(DxgkHotPlugWorkCoreSessionMayUseSource(2, 1, 1), "the console leaves the source of a seat alone");
+    ok_bool_true(DxgkHotPlugWorkCoreSessionMayUseSource(2, 1, 2), "a session off the console may use the source of a seat");
+}
+
 static VOID DxgkHotPlugWorkTestDisplayChangeNotice(VOID)
 {
     ok_bool_false(DxgkHotPlugWorkCoreNotifiesDisplayChange(TRUE, FALSE, TRUE, FALSE, FALSE), "the same monitor on the same paths and size changes nothing for the session");
@@ -477,6 +487,7 @@ START_TEST(DxgkHotPlugWork)
     DxgkHotPlugWorkTestExtendSource();
     DxgkHotPlugWorkTestSourcePrimary();
     DxgkHotPlugWorkTestDisplayOnlySources();
+    DxgkHotPlugWorkTestSeatSources();
     DxgkHotPlugWorkTestDisplayChangeNotice();
     DxgkHotPlugWorkTestConnectorChangeBeforeStart();
     DxgkHotPlugWorkTestTargetEnumCursor();
