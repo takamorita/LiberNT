@@ -147,6 +147,27 @@ int main(void)
     CHECK(Node[first].transmit == transmit && Node[second].transmit == transmit, "infoframes 0x%x and 0x%x after the return",
           Node[first].transmit, Node[second].transmit);
 
+    /* The first monitor leaves, and the mode set that follows disconnects the second one for a moment */
+    Node[first].connected = Node[second].connected = 0;
+    HdaCodecUnsolicited(codec, (uint32_t)TAG << 26);
+    Node[second].connected = 1;
+    ResetPort(second);
+    HdaCodecUnsolicited(codec, (uint32_t)TAG << 26);
+    CHECK(Node[second].select == 1, "the second monitor moves to converter %u", Node[second].select);
+    CHECK(Node[second].transmit == transmit, "the second port sends infoframes 0x%x after its return", Node[second].transmit);
+    Node[first].connected = 1;
+    HdaCodecUnsolicited(codec, (uint32_t)TAG << 26);
+    CHECK(Node[first].select == 0 && Node[second].select == 1, "the ports use converters %u and %u after both returned",
+          Node[first].select, Node[second].select);
+    /* With the first one gone for good, another port gets its converter */
+    Node[first].connected = 0;
+    Node[FIRST_PORT + 2].connected = 1;
+    HdaCodecUnsolicited(codec, (uint32_t)TAG << 26);
+    CHECK(Node[FIRST_PORT + 2].select == 0 && Node[second].select == 1, "the third port uses converter %u", Node[FIRST_PORT + 2].select);
+    Node[FIRST_PORT + 2].connected = 0;
+    Node[first].connected = 1;
+    HdaCodecUnsolicited(codec, (uint32_t)TAG << 26);
+
     /* A stopped endpoint gets its converter back as well, but nothing starts to play */
     HdaCodecStreamStop(codec, 1);
     ResetPort(second);
@@ -155,6 +176,18 @@ int main(void)
     CHECK(Node[second].select == 1 && SelectWrites != writes, "a silent port is not set up again");
     CHECK(Node[FIRST_CONVERTER + 1].stream == 0, "a stopped converter plays 0x%x", Node[FIRST_CONVERTER + 1].stream);
 
+    HdaCodecDetach(codec);
+
+    /* A monitor that returns keeps its converter although the one on the port before it is new */
+    Node[first].connected = 0;
+    CHECK(HdaCodecAttach(&Host, &Identity, &codec) == 0, "the second attach fails");
+    CHECK(Node[second].select == 0, "the only monitor uses converter %u", Node[second].select);
+    Node[second].connected = 0;
+    HdaCodecUnsolicited(codec, (uint32_t)TAG << 26);
+    Node[first].connected = Node[second].connected = 1;
+    HdaCodecUnsolicited(codec, (uint32_t)TAG << 26);
+    CHECK(Node[first].select == 1 && Node[second].select == 0, "the ports use converters %u and %u after a return beside a new monitor",
+          Node[first].select, Node[second].select);
     HdaCodecDetach(codec);
     printf("%u failures\n", Failures);
     return Failures != 0;

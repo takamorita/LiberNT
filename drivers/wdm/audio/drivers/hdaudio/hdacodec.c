@@ -47,6 +47,7 @@ struct hdacodec_display
     uint8_t ports[HDACODEC_DISPLAY_PORTS];
     unsigned slotcount;
     struct hdacodec_display_slot slots[HDACODEC_DISPLAY_SLOTS];
+    uint8_t last[HDACODEC_DISPLAY_PORTS]; /* The slot each port had last, plus one */
     int tag;
     struct callout poll;
 };
