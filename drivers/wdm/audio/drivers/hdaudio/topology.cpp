@@ -108,7 +108,6 @@ private:
     ULONG m_Index;
     BOOLEAN m_Render;
     BOOLEAN m_HasAmplifier;
-    PPORTTOPOLOGY m_Port;
     PCPIN_DESCRIPTOR m_Pins[2];
     PCNODE_DESCRIPTOR m_Nodes[2];
     PCCONNECTION_DESCRIPTOR m_Connections[3];
@@ -139,7 +138,7 @@ static PCEVENT_ITEM HdaJackEvents[] =
 DEFINE_PCAUTOMATION_TABLE_PROP_EVENT(HdaJackAutomation, HdaJackProperties, HdaJackEvents);
 
 CHdaTopology::CHdaTopology(CHdaAdapter *Adapter, ULONG Index)
-    : m_Adapter(Adapter), m_Index(Index), m_Port(NULL)
+    : m_Adapter(Adapter), m_Index(Index)
 {
     m_Adapter->AddRef();
     m_Render = Endpoint()->Info.Render != 0;
@@ -149,8 +148,7 @@ CHdaTopology::CHdaTopology(CHdaAdapter *Adapter, ULONG Index)
 
 CHdaTopology::~CHdaTopology()
 {
-    if (m_Port != NULL)
-        m_Port->Release();
+    m_Adapter->SetTopologyEvents(m_Index, NULL);
     m_Adapter->Release();
 }
 
@@ -245,12 +243,13 @@ STDMETHODIMP_(NTSTATUS) CHdaTopology::Init(PUNKNOWN UnknownAdapter, PRESOURCELIS
 
     UNREFERENCED_PARAMETER(UnknownAdapter);
     UNREFERENCED_PARAMETER(ResourceList);
-    ASSERT(m_Port == NULL);
-    m_Port = Port;
-    m_Port->AddRef();
     Status = Port->QueryInterface(IID_IPortEvents, (PVOID *)&Events);
     if (NT_SUCCESS(Status))
+    {
+        /* The port keeps this object, so a reference to the port from here would keep both */
         m_Adapter->SetTopologyEvents(m_Index, Events);
+        Events->Release();
+    }
     m_Adapter->SetLevels(m_Index);
     return STATUS_SUCCESS;
 }

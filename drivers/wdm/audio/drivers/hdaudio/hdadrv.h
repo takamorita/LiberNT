@@ -77,6 +77,7 @@ typedef struct _HDA_ENDPOINT
     PCWSTR Reference;
     WCHAR WaveName[32];
     WCHAR TopologyName[32];
+    /* Not referenced: the port owns the miniport, which takes this away when it goes */
     PPORTEVENTS TopologyEvents;
     LONG Volume[2];
     BOOL Mute[2];
@@ -136,8 +137,6 @@ private:
     VOID SaveLevels(PHDA_ENDPOINT Endpoint, const HDA_SAVED_LEVELS *Snapshot);
     VOID NotifyJacks();
     PHDA_CALLOUT FindCallout(struct callout *Callout, BOOLEAN Create);
-    VOID BeginWork();
-    VOID EndWork();
 
     static VOID NTAPI UnsolicitedCallback(HDAUDIO_CODEC_RESPONSE Response, PVOID Context);
     static IO_WORKITEM_ROUTINE UnsolicitedWork;
@@ -169,8 +168,9 @@ private:
 
     HDA_CALLOUT m_Callouts[HDA_MAX_CALLOUTS];
 
-    LONG m_PendingWork;
-    KEVENT m_WorkDone;
+    FAST_MUTEX m_EventsMutex;
+    /* Held by queued work, which does not reference the adapter */
+    EX_RUNDOWN_REF m_Work;
 };
 
 extern const GUID HdaCategoryRealtime;
