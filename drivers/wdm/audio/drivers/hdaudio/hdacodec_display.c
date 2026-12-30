@@ -135,13 +135,14 @@ hdacodec_display_selection(struct hdacodec *codec, unsigned port, unsigned slot)
     return slot;
 }
 
+/* Gives the port of a slot its converter and what was set for its pin */
 static void
-hdacodec_display_bind(struct hdacodec *codec, unsigned index, unsigned port)
+hdacodec_display_program(struct hdacodec *codec, unsigned index)
 {
     struct hdacodec_display_slot *slot = &codec->display.slots[index];
+    unsigned port = slot->port;
 
-    KASSERT(slot->port == 0 && port != 0, ("slot already bound"));
-    slot->port = (uint8_t)port;
+    KASSERT(port != 0, ("slot not bound"));
     if (slot->set & HDACODEC_DISPLAY_POWER)
         hdacodec_raw(codec, port, DISPLAY_SET_POWER, slot->power);
     hdacodec_raw(codec, port, DISPLAY_SET_SELECT, hdacodec_display_selection(codec, port, index));
@@ -153,6 +154,14 @@ hdacodec_display_bind(struct hdacodec *codec, unsigned index, unsigned port)
         if (slot->amp[1] != slot->amp[0])
             hdacodec_raw(codec, port, 0x300 | (slot->amp[1] >> 8), slot->amp[1] & 0xff);
     }
+}
+
+static void
+hdacodec_display_bind(struct hdacodec *codec, unsigned index, unsigned port)
+{
+    KASSERT(codec->display.slots[index].port == 0 && port != 0, ("slot already bound"));
+    codec->display.slots[index].port = (uint8_t)port;
+    hdacodec_display_program(codec, index);
 }
 
 static int
@@ -199,9 +208,11 @@ hdacodec_display_restart(struct hdacodec *codec, unsigned index)
     }
 }
 
-/* Frees the endpoints whose monitor went away, then gives every new monitor the first free endpoint */
+/* Frees the endpoints whose monitor went away, then gives every new monitor the first free endpoint.
+ * Reported: the codec announced a change.  Intel graphics resets the converter selection of a port when its monitor
+ * moves to another pipe, also while the monitor stays connected, so the ports in use are set up again. */
 static void
-hdacodec_display_rescan(struct hdacodec *codec)
+hdacodec_display_rescan(struct hdacodec *codec, int reported)
 {
     struct hdacodec_display *display = &codec->display;
     unsigned connected = 0, bound = 0, i, port;
@@ -221,7 +232,11 @@ hdacodec_display_rescan(struct hdacodec *codec)
         if (connected & (1U << port))
         {
             bound |= 1U << port;
+            if (reported)
+                hdacodec_display_program(codec, i);
             hdacodec_display_refresh(codec, i);
+            if (reported)
+                hdacodec_display_restart(codec, i);
             continue;
         }
         slot->port = 0;
@@ -247,7 +262,8 @@ hdacodec_display_poll(void *argument)
     struct hdaa_devinfo *devinfo = argument;
     struct hdacodec *codec = hdacodec_from_device(devinfo->dev);
 
-    hdacodec_display_rescan(codec);
+    /* FIXME: without events a monitor that moves to another pipe is not noticed */
+    hdacodec_display_rescan(codec, 0);
     callout_reset(&codec->display.poll, 2 * hz, hdacodec_display_poll, devinfo);
 }
 
@@ -323,7 +339,7 @@ hdacodec_display_attach(struct hdacodec *codec, uint16_t vendor)
     if (codec->host.UnsolAlloc != NULL)
         display->tag = codec->host.UnsolAlloc(codec->host.Context);
     hdacodec_display_listen(codec);
-    hdacodec_display_rescan(codec);
+    hdacodec_display_rescan(codec, 0);
 }
 
 static void
@@ -357,7 +373,7 @@ hdacodec_display_resume(struct hdacodec *codec)
     for (i = 0; i < codec->display.slotcount; i++)
         codec->display.slots[i].port = 0;
     hdacodec_display_listen(codec);
-    hdacodec_display_rescan(codec);
+    hdacodec_display_rescan(codec, 0);
     hdacodec_display_start(codec);
 }
 

@@ -30,6 +30,12 @@ host_c_test(NAME audio.wavert_cyclic_refill SOURCE t_wavert_cyclic_refill.c COMP
 host_c_test(NAME audio.ks_bus_children SOURCE t_ks_bus_children.c COMPONENT ks)
 host_c_test(NAME audio.hdaudio_stream_states SOURCE t_hdaudio_stream_states.cpp COMPONENT hdaudio)
 host_c_test(NAME audio.hdaudio_levels SOURCE t_hdaudio_levels.cpp COMPONENT hdaudio LIBS pthread)
+set(HDAUDIO_SOURCE_DIR ${LIBERNT_HOST_SOURCE_ROOT}/drivers/wdm/audio/drivers/hdaudio)
+add_executable(hdaudio_display_test t_hdaudio_display.c)
+target_include_directories(hdaudio_display_test PRIVATE ${HDAUDIO_SOURCE_DIR} ${HDAUDIO_SOURCE_DIR}/compat
+    ${HDAUDIO_SOURCE_DIR}/freebsd ${HDAUDIO_SOURCE_DIR}/freebsd/dev/sound/pci/hda)
+target_compile_options(hdaudio_display_test PRIVATE -w)
+add_test(NAME audio.hdaudio_display COMMAND hdaudio_display_test)
 host_c_test(NAME audio.hdaudbus_striping SOURCE t_hdaudbus_striping.cpp COMPONENT hdaudbus)
 host_c_test(NAME audio.hdaudbus_device_information SOURCE t_hdaudbus_device_information.cpp COMPONENT hdaudbus)
 host_c_test(NAME audio.hdaudbus_control_memory SOURCE t_hdaudbus_control_memory.cpp COMPONENT hdaudbus)
