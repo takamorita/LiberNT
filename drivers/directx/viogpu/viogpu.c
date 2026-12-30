@@ -919,6 +919,23 @@ ViogpuGetSourceTargets(
 }
 
 static
+BOOLEAN
+ViogpuSourceHasOutputs(
+    _In_ PVIOGPU_ADAPTER Adapter,
+    _In_ ULONG SourceId,
+    _In_ ULONG TargetMask)
+{
+    ULONG Index;
+
+    for (Index = 0; Index < Adapter->OutputCount; Index++)
+    {
+        if ((TargetMask & (1UL << Index)) && Adapter->Outputs[Index].SourceId != SourceId)
+            return FALSE;
+    }
+    return TRUE;
+}
+
+static
 NTSTATUS
 ViogpuApplySource(
     _In_ PVIOGPU_ADAPTER Adapter,
@@ -935,7 +952,9 @@ ViogpuApplySource(
     ViogpuAcquireMutex(&Source->Lock);
     ASSERT(Source->Active == (Source->Frame != NULL));
     ASSERT(Source->Active == (Source->TargetMask != 0));
-    if (Source->Active && Source->TargetMask == TargetMask && Source->Width == Width && Source->Height == Height)
+    /* Another source can have taken an output since, without a commit for this one */
+    if (Source->Active && Source->TargetMask == TargetMask && Source->Width == Width && Source->Height == Height &&
+        ViogpuSourceHasOutputs(Adapter, SourceId, TargetMask))
     {
         ViogpuReleaseMutex(&Source->Lock);
         return STATUS_SUCCESS;
