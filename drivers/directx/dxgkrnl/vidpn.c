@@ -10100,9 +10100,13 @@ DxgkpEnsureDisplayModeCacheLocked(
         RtlZeroMemory(&Candidate->Paths[0].ContentTransformation.RotationSupport,
                       sizeof(Candidate->Paths[0].ContentTransformation.RotationSupport));
         Status = DxgkpEnumerateDisplayModeCandidate(Adapter, Candidate, FALSE);
-        if (!NT_SUCCESS(Status) && (!OffDesktop || Status == STATUS_DELETE_PENDING))
+        if (!NT_SUCCESS(Status) && Status != STATUS_GRAPHICS_VIDPN_MODALITY_NOT_SUPPORTED &&
+            (!OffDesktop || Status == STATUS_DELETE_PENDING))
+        {
             goto Cleanup;
-        /* A driver may list nothing for several outputs at once; the output then lists its modes as the only path */
+        }
+        /* A driver may list nothing for several outputs at once, or refuse the mode another output has;
+         * the output then lists its modes as the only path */
         if (Candidate->NumPaths > 1 && Candidate->SourceModeSets[SourceId]->NumModes == 0)
         {
             Candidate->NumPaths = 1;

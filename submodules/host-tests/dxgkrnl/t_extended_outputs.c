@@ -2666,14 +2666,27 @@ QueryOffDesktopParts(VOID)
     HOST_CHECK_MSG(Enumerations == 0, "a card that stops is asked for its modes");
     StopCard("answers of the driver");
 
-    /* For a source that is on, the failure of the driver counts */
+    /* A source that is on lists its modes as the only path when the driver refuses the mode of the other output */
     StartCard(0, FALSE, 0);
     Connect(1, TRUE);
     Rebuild();
     Kind = FailsForSeveral;
     (VOID)KeWaitForSingleObject(&Adapter.SharedPrimaryMutex, Executive, KernelMode, FALSE, NULL);
     DxgkpFreeSourceModeCachesLocked(&Adapter);
-    HOST_CHECK(DxgkpEnsureDisplayModeCacheLocked(&Adapter, 1, FALSE, &Cache) == PinnedAnswer && Cache == NULL);
+    HOST_CHECK(DxgkpEnsureDisplayModeCacheLocked(&Adapter, 1, FALSE, &Cache) == STATUS_SUCCESS && Cache != NULL);
+    HOST_CHECK_MSG(Cache != NULL && Cache->SourceId == 1 && Cache->Count > 1, "a source that is on lists %u modes",
+                   Cache != NULL ? (ULONG)Cache->Count : 0);
+
+    /* Any other failure counts, and so does a list that the driver did not finish */
+    DxgkpFreeSourceModeCachesLocked(&Adapter);
+    QueryFailure = STATUS_NO_MEMORY;
+    HOST_CHECK(DxgkpEnsureDisplayModeCacheLocked(&Adapter, 1, FALSE, &Cache) == STATUS_NO_MEMORY && Cache == NULL);
+    QueryFailure = STATUS_SUCCESS;
+    Kind = AnySource;
+    FailsAfterListing = TRUE;
+    HOST_CHECK(DxgkpEnsureDisplayModeCacheLocked(&Adapter, 1, FALSE, &Cache) == STATUS_GRAPHICS_VIDPN_MODALITY_NOT_SUPPORTED &&
+               Cache == NULL);
+    FailsAfterListing = FALSE;
     KeReleaseMutex(&Adapter.SharedPrimaryMutex, FALSE);
     Kind = AnySource;
     StopCard("a source that is on");
