@@ -208,7 +208,17 @@ hdacodec_display_restart(struct hdacodec *codec, unsigned index)
     }
 }
 
-/* Frees the endpoints whose monitor went away, then gives every new monitor the first free endpoint.
+static void
+hdacodec_display_connect(struct hdacodec *codec, unsigned index, unsigned port)
+{
+    codec->display.last[port] = (uint8_t)(index + 1);
+    hdacodec_display_bind(codec, index, codec->display.ports[port]);
+    hdacodec_display_refresh(codec, index);
+    hdacodec_display_restart(codec, index);
+}
+
+/* Frees the endpoints whose monitor went away, gives the monitors that return the endpoint they had, then every other
+ * one the first free endpoint.  A mode set disconnects a monitor for a moment, and what plays on it must find it again.
  * Reported: the codec announced a change.  Intel graphics resets the converter selection of a port when its monitor
  * moves to another pipe, also while the monitor stays connected, so the ports in use are set up again. */
 static void
@@ -244,15 +254,21 @@ hdacodec_display_rescan(struct hdacodec *codec, int reported)
     }
     for (port = 0; port < display->portcount; port++)
     {
+        i = display->last[port];
+        if (!(connected & ~bound & (1U << port)) || i == 0 || display->slots[i - 1].port != 0)
+            continue;
+        bound |= 1U << port;
+        hdacodec_display_connect(codec, i - 1, port);
+    }
+    for (port = 0; port < display->portcount; port++)
+    {
         if (!(connected & ~bound & (1U << port)))
             continue;
         for (i = 0; i < display->slotcount && display->slots[i].port != 0; i++)
             ;
         if (i == display->slotcount)
             break;
-        hdacodec_display_bind(codec, i, display->ports[port]);
-        hdacodec_display_refresh(codec, i);
-        hdacodec_display_restart(codec, i);
+        hdacodec_display_connect(codec, i, port);
     }
 }
 
