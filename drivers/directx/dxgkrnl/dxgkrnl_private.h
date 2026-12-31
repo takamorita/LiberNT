@@ -4312,7 +4312,7 @@ NTSTATUS
 DxgkVidPnQueueConnectionChangeDrain(
     _In_ PDXGKRNL_ADAPTER Adapter);
 
-VOID
+BOOLEAN
 DxgkVidPnRefreshConnectedChildEdids(
     _In_ PDXGKRNL_ADAPTER Adapter);
 
