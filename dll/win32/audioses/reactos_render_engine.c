@@ -1444,8 +1444,12 @@ create_local_endpoint(
     if (FAILED(hr))
         goto failed;
     reactos_render_engine_format(format, &engine_format);
-    if (FAILED(reactos_shared_capture_open_loopback_sink(endpoint_index, &engine_format, &endpoint->loopback_sink)))
+    hr = reactos_shared_capture_open_loopback_sink(endpoint_index, &engine_format, &endpoint->loopback_sink);
+    if (FAILED(hr))
+    {
+        ERR("Loopback hears nothing of endpoint %lu: 0x%08lx\n", endpoint_index, hr);
         endpoint->loopback_sink = NULL;
+    }
 
     *created = endpoint;
     return S_OK;
