@@ -627,17 +627,18 @@ PointerSendMouse(
     _In_ DWORD Data,
     _In_ UINT32 PointerId)
 {
-    LONG Width = max(UserGetSystemMetrics(SM_CXSCREEN), 1);
-    LONG Height = max(UserGetSystemMetrics(SM_CYSCREEN), 1);
+    LONG Width = max(UserGetSystemMetrics(SM_CXVIRTUALSCREEN), 1);
+    LONG Height = max(UserGetSystemMetrics(SM_CYVIRTUALSCREEN), 1);
     MOUSEINPUT Input;
 
-    Pt.x = min(max(Pt.x, 0), Width - 1);
-    Pt.y = min(max(Pt.y, 0), Height - 1);
+    /* The finger may be on any monitor, also on one left of or above the primary one */
+    Pt.x = min(max(Pt.x - UserGetSystemMetrics(SM_XVIRTUALSCREEN), 0), Width - 1);
+    Pt.y = min(max(Pt.y - UserGetSystemMetrics(SM_YVIRTUALSCREEN), 0), Height - 1);
     RtlZeroMemory(&Input, sizeof(Input));
     Input.dx = (LONG)((((LONGLONG)Pt.x << 16) + Width - 1) / Width);
     Input.dy = (LONG)((((LONGLONG)Pt.y << 16) + Height - 1) / Height);
     Input.mouseData = Data;
-    Input.dwFlags = MOUSEEVENTF_MOVE | MOUSEEVENTF_ABSOLUTE | Flags;
+    Input.dwFlags = MOUSEEVENTF_MOVE | MOUSEEVENTF_ABSOLUTE | MOUSEEVENTF_VIRTUALDESK | Flags;
     Input.dwExtraInfo = POINTER_TOUCH_EXTRA_INFO | (PointerId & POINTER_TOUCH_EXTRA_ID_MASK);
     UserSendTouchMouseInput(&Input);
 }
