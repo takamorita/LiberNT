@@ -337,7 +337,9 @@ create_endpoint(
     endpoint->mutex = CreateMutexW(reactos_shared_object_security(), FALSE, mutex_name);
     endpoint->mapping = CreateFileMappingW(INVALID_HANDLE_VALUE, reactos_shared_object_security(), PAGE_READWRITE, 0,
                                            sizeof(*region), mapping_name);
-    if (endpoint->alive_event && endpoint->mutex && endpoint->mapping)
+    /* The engine host in session 0 may open the objects of a user's session but not add one. It only writes to the
+     * loopback region, and the event is for processes that have a record in the region. */
+    if ((endpoint->alive_event || loopback) && endpoint->mutex && endpoint->mapping)
         endpoint->region = MapViewOfFile(endpoint->mapping, FILE_MAP_READ | FILE_MAP_WRITE, 0, 0, sizeof(*region));
     if (!endpoint->region || !lock_region(endpoint))
     {
@@ -653,7 +655,7 @@ reactos_shared_capture_create(
 
     hr = AUDCLNT_E_ENDPOINT_CREATE_FAILED;
     new_client->endpoint = endpoint;
-    if (lock_region(endpoint))
+    if (endpoint->alive_event && lock_region(endpoint))
     {
         if (process_record_is_alive(endpoint->region->exclusive_process_id, &endpoint->region->exclusive_process_start_time))
         {
