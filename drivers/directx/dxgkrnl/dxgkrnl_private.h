@@ -4883,6 +4883,7 @@ typedef struct _DXGKP_DISPLAY_COMMIT_RESULT
     ULONG CommittedHeight;
     BOOLEAN VidPnCommitted;
     BOOLEAN HeadlessDesktop;
+    BOOLEAN OutputsTouched; /* also of a commit that failed: the miniport was told to set the modes */
 } DXGKP_DISPLAY_COMMIT_RESULT, *PDXGKP_DISPLAY_COMMIT_RESULT;
 
 NTSTATUS

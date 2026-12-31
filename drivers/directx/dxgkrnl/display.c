@@ -4728,6 +4728,7 @@ DxgkpDisplayCommitVidPnCandidateWithTarget(
             DxgkpLoadSourceGamma(Adapter, VidPn->Paths[i].VidPnSourceId, &VidPn->Paths[i].GammaRamp);
     }
 
+    Result->OutputsTouched = TRUE;
     if (!ForceDodPresentOnlyPath && UseSetTimings)
     {
         DXGKARG_SETTIMINGSFROMVIDPN TimingArgs;

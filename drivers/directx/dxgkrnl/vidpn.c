@@ -10800,36 +10800,40 @@ DxgkVidPnSetVideoMode(
     if (!NT_SUCCESS(Status))
     {
         DXGKRNL_WARN("DxgkVidPnSetVideoMode: source %u keeps its mode, 0x%08lX\n", Cache->SourceId, Status);
-        /* A failed commit can have changed hardware partially. Reapply the
-         * old pinned source and exact timing before exposing its old state. */
         if (SwitchPrimary)
             DxgkpExchangeSharedPrimaryLocked(Adapter, &ParkedPrimary);
-        RollbackStatus = DxgkpDisplayCommitVidPnCandidateWithTarget(Adapter, (D3DKMDT_HVIDPN)Rollback, &OldTarget, &RollbackResult);
-        /* The link was lost, not the configuration: keep it and let the rebuild that was queued find an output */
-        if (RollbackStatus == STATUS_GRAPHICS_MODE_NOT_IN_MODESET)
-            RollbackStatus = DxgkpDisplayCommitVidPnCandidate(Adapter, (D3DKMDT_HVIDPN)Rollback, &RollbackResult);
-        if (NT_SUCCESS(RollbackStatus) && RollbackResult.VidPnCommitted && SwitchPrimary &&
-            Adapter->SharedPrimaryAllocationHandle != NULL &&
-            Adapter->SharedPrimaryWidth == OldWidth && Adapter->SharedPrimaryHeight == OldHeight)
+        /* A failed commit can have changed hardware partially. Reapply the
+         * old pinned source and exact timing before exposing its old state.
+         * After a refusal the outputs still run, and the driver can refuse their modes as well. */
+        if (Result.OutputsTouched)
         {
-            RollbackStatus = DxgkPresentApplyPendingModeChange(Adapter, Cache->SourceId);
-        }
-        if (!NT_SUCCESS(RollbackStatus) || !RollbackResult.VidPnCommitted ||
-            RollbackResult.CommittedWidth != OldWidth || RollbackResult.CommittedHeight != OldHeight)
-        {
-            (VOID)KeWaitForSingleObject(&Adapter->VidPnMutex, Executive, KernelMode, FALSE, NULL);
-            Adapter->VidPnCommitted = FALSE;
-            DxgkVidPnPublishVsyncTargetMap(Adapter, NULL);
-            KeReleaseMutex(&Adapter->VidPnMutex, FALSE);
-            RecoveryRequired = TRUE;
-            DXGKRNL_ERR("DxgkVidPnSetVideoMode: commit 0x%08lX, rollback 0x%08lX; failing adapter closed\n", Status, RollbackStatus);
-        }
-        if (!DesktopSource && !RecoveryRequired && DxgkpSourceNeedsPrimaryAllocation(Adapter, Cache->SourceId) &&
-            DxgkpVidPnPinnedSourceSize(Adapter, Cache->SourceId, &NewWidth, &NewHeight) &&
-            NT_SUCCESS(DxgkpEnsureSourcePrimaryLocked(Adapter, Cache->SourceId, NewWidth, NewHeight,
-                                                      DxgkpDesktopSurfaceFormat(Adapter, Cache->SourceId))))
-        {
-            (VOID)DxgkpScanOutSourcePrimaryLocked(Adapter, Cache->SourceId);
+            RollbackStatus = DxgkpDisplayCommitVidPnCandidateWithTarget(Adapter, (D3DKMDT_HVIDPN)Rollback, &OldTarget, &RollbackResult);
+            /* The link was lost, not the configuration: keep it and let the rebuild that was queued find an output */
+            if (RollbackStatus == STATUS_GRAPHICS_MODE_NOT_IN_MODESET)
+                RollbackStatus = DxgkpDisplayCommitVidPnCandidate(Adapter, (D3DKMDT_HVIDPN)Rollback, &RollbackResult);
+            if (NT_SUCCESS(RollbackStatus) && RollbackResult.VidPnCommitted && SwitchPrimary &&
+                Adapter->SharedPrimaryAllocationHandle != NULL &&
+                Adapter->SharedPrimaryWidth == OldWidth && Adapter->SharedPrimaryHeight == OldHeight)
+            {
+                RollbackStatus = DxgkPresentApplyPendingModeChange(Adapter, Cache->SourceId);
+            }
+            if (!NT_SUCCESS(RollbackStatus) || !RollbackResult.VidPnCommitted ||
+                RollbackResult.CommittedWidth != OldWidth || RollbackResult.CommittedHeight != OldHeight)
+            {
+                (VOID)KeWaitForSingleObject(&Adapter->VidPnMutex, Executive, KernelMode, FALSE, NULL);
+                Adapter->VidPnCommitted = FALSE;
+                DxgkVidPnPublishVsyncTargetMap(Adapter, NULL);
+                KeReleaseMutex(&Adapter->VidPnMutex, FALSE);
+                RecoveryRequired = TRUE;
+                DXGKRNL_ERR("DxgkVidPnSetVideoMode: commit 0x%08lX, rollback 0x%08lX; failing adapter closed\n", Status, RollbackStatus);
+            }
+            if (!DesktopSource && !RecoveryRequired && DxgkpSourceNeedsPrimaryAllocation(Adapter, Cache->SourceId) &&
+                DxgkpVidPnPinnedSourceSize(Adapter, Cache->SourceId, &NewWidth, &NewHeight) &&
+                NT_SUCCESS(DxgkpEnsureSourcePrimaryLocked(Adapter, Cache->SourceId, NewWidth, NewHeight,
+                                                          DxgkpDesktopSurfaceFormat(Adapter, Cache->SourceId))))
+            {
+                (VOID)DxgkpScanOutSourcePrimaryLocked(Adapter, Cache->SourceId);
+            }
         }
         if (SwitchPrimary)
         {

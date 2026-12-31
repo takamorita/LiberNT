@@ -47,7 +47,7 @@ typedef struct _TIMED_OUTPUT
 } TIMED_OUTPUT;
 
 /* What a set mode on one source does not get through */
-typedef enum _SET_FAILURE { SetWorks, DriverRefuses, DriverFails, NoPrimary, NoScanOut, MonitorArrives } SET_FAILURE;
+typedef enum _SET_FAILURE { SetWorks, DriverRefuses, DriverRefusesAll, DriverFails, NoPrimary, NoScanOut, MonitorArrives } SET_FAILURE;
 
 static const D3DKMDT_2DREGION MonitorSize[CARD_OUTPUTS] = { { 1024, 600 }, { 3840, 2160 }, { 1920, 1200 } };
 static ULONG Outputs = OUTPUTS, TimingCalls, Enumerations;
@@ -374,6 +374,7 @@ DriverSupports(IN_CONST_HANDLE Context, INOUT_PDXGKARG_ISSUPPORTEDVIDPN Args)
     Args->IsVidPnSupported = v->NumPaths == 1 ||
                              (Kind != OneOutput &&
                               !(RefusesSmall && PinnedSource(v, v->Paths[0].VidPnSourceId)->Format.Graphics.PrimSurfSize.cx == 640) &&
+                              Failure != DriverRefusesAll &&
                               !(Failure == DriverRefuses && PinnedSource(v, v->Paths[1].VidPnSourceId)->Format.Graphics.PrimSurfSize.cx == 640));
     return STATUS_SUCCESS;
 }
@@ -872,6 +873,7 @@ SetModes(VOID)
     static const DRIVER_KIND Drivers[] = { ListsOneOutput, FailsWithPinnedTarget, TimesNextToFirst, PinnedOnly, AnySource };
     static const SET_FAILURE Failures[] = { DriverRefuses, DriverFails, NoPrimary, NoScanOut, MonitorArrives };
     const D3DKMDT_2DREGION Small = { 640, 480 }, Medium = { 800, 600 };
+    TIMED_OUTPUT Before[OUTPUTS];
     NTSTATUS Status;
     ULONG i;
 
@@ -903,6 +905,25 @@ SetModes(VOID)
         HOST_CHECK(SetMode(1, Small.cx, 60) == STATUS_SUCCESS);
         CheckRunning("the mode is set the second time", MonitorSize[1], 60, Small, 60);
         StopOutputs("a mode that fails");
+    }
+
+    /* The driver does not take the modes in use from a request either, but the outputs still run in them */
+    for (i = 0; i < 2 * RTL_NUMBER_OF(Drivers); i++)
+    {
+        StartOutputs(Drivers[i / 2], 2);
+        HOST_CHECK(SetMode(1, Medium.cx, 24) == STATUS_SUCCESS);
+        RtlCopyMemory(Before, TimedOutput, sizeof(Before));
+        RtlZeroMemory(TimedOutput, sizeof(TimedOutput));
+        Failure = DriverRefusesAll;
+        Status = SetMode(i % 2, Small.cx, 60);
+        Failure = SetWorks;
+        HOST_CHECK_MSG(!NT_SUCCESS(Status), "driver %d: source %u changes, 0x%08X", Kind, i % 2, Status);
+        HOST_CHECK_MSG(TimedOutput[0].Target == 0, "driver %d: the outputs are set again for a refused mode of source %u", Kind, i % 2);
+        RtlCopyMemory(TimedOutput, Before, sizeof(Before));
+        CheckRunning("the driver refuses every pair of modes", MonitorSize[1], 60, Medium, 24);
+        HOST_CHECK(SetMode(0, Small.cx, 60) == STATUS_SUCCESS);
+        CheckRunning("the first output changes after a refusal", Small, 60, Medium, 24);
+        StopOutputs("a refused mode");
     }
 }
 
