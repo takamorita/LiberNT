@@ -80,6 +80,9 @@ typedef struct _DXGK_CHILD_PDO_EXTENSION
      * Guarded by ChildListLock. */
     ULONG64                 LinkGivenUpSequence;
 
+    /* The outputs were set up without the EDID, which could not be read then */
+    BOOLEAN                 EdidMissed;
+
     /* Cached EDID blob (if obtained from DxgkDdiQueryDeviceDescriptor) */
     UCHAR                   Edid[128];
     BOOLEAN                 EdidValid;

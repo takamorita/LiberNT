@@ -4336,9 +4336,12 @@ NTSTATUS
 DxgkVidPnQueueConnectionChangeDrain(
     _In_ PDXGKRNL_ADAPTER Adapter);
 
-VOID
+#define DXGKP_EDID_READ_ATTEMPTS 5
+
+BOOLEAN
 DxgkVidPnRefreshConnectedChildEdids(
-    _In_ PDXGKRNL_ADAPTER Adapter);
+    _In_ PDXGKRNL_ADAPTER Adapter,
+    _In_ ULONG Attempts);
 
 VOID
 DxgkVidPnQueryFirmwareTiming(

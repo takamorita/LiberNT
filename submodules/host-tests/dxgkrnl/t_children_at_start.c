@@ -39,7 +39,7 @@ VOID DxgkEndKmdTransaction(PDXGKRNL_ADAPTER Tested)
 }
 
 BOOLEAN DxgkVidPnHasHotPlugWork(PDXGKRNL_ADAPTER Tested) { return TRUE; }
-VOID DxgkVidPnRefreshConnectedChildEdids(PDXGKRNL_ADAPTER Tested) { }
+BOOLEAN DxgkVidPnRefreshConnectedChildEdids(PDXGKRNL_ADAPTER Tested, ULONG Attempts) { return FALSE; }
 
 NTSTATUS DxgkVidPnQueueHotPlugRebuild(PDXGKRNL_ADAPTER Tested)
 {
