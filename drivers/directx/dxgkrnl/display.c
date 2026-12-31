@@ -1717,6 +1717,49 @@ DxgkpFindDefaultTargetMode(
     }
 }
 
+/* The largest timing that a monitor shows whole although its own size is not listed */
+static BOOLEAN
+DxgkpFindTargetModeWithin(
+    _In_ PDXGKP_VIDPN_TARGET_MODESET TgtSet,
+    _In_ CONST D3DKMDT_VIDEO_SIGNAL_INFO *Monitor,
+    _Inout_ SIZE_T *Index)
+{
+    UINT Width, Height, BestWidth = 0, BestHeight = 0;
+    SIZE_T i;
+
+    for (i = 0; i < TgtSet->NumModes; i++)
+    {
+        DxgkpGetTargetModeDimensions(&TgtSet->Modes[i], &Width, &Height);
+        if (DxgkHotPlugWorkCoreIsBetterStandIn(Width, Height, Monitor->ActiveSize.cx, Monitor->ActiveSize.cy, BestWidth, BestHeight))
+        {
+            BestWidth = Width;
+            BestHeight = Height;
+        }
+    }
+    return BestWidth != 0 && DxgkpFindTargetModeOfSize(TgtSet, BestWidth, BestHeight, NULL, Index);
+}
+
+/* Which timings the miniport offered in place of the monitor's own */
+static VOID
+DxgkpLogTargetModes(
+    _In_ PDXGKP_VIDPN_TARGET_MODESET TgtSet,
+    _In_ D3DDDI_VIDEO_PRESENT_TARGET_ID TargetId,
+    _In_opt_ CONST D3DKMDT_VIDEO_SIGNAL_INFO *Monitor)
+{
+    SIZE_T i;
+
+    DXGKRNL_WARN("output %u: the monitor's own %ux%u is not among the %Iu timings of the miniport\n", TargetId,
+                 Monitor != NULL ? (UINT)Monitor->ActiveSize.cx : 0, Monitor != NULL ? (UINT)Monitor->ActiveSize.cy : 0, TgtSet->NumModes);
+    for (i = 0; i < TgtSet->NumModes; i++)
+    {
+        CONST D3DKMDT_VIDEO_SIGNAL_INFO *Signal = &TgtSet->Modes[i].VideoSignalInfo;
+
+        DXGKRNL_INFO("output %u: timing %Iu: %ux%u %u/%u Hz, %Iu kHz, preference %d\n", TargetId, i, (UINT)Signal->ActiveSize.cx,
+                     (UINT)Signal->ActiveSize.cy, Signal->VSyncFreq.Numerator, Signal->VSyncFreq.Denominator,
+                     (SIZE_T)(Signal->PixelRate / 1000), (int)TgtSet->Modes[i].Preference);
+    }
+}
+
 static BOOLEAN
 DxgkpVidPnPathScalingIsPinned(
     _In_ CONST D3DKMDT_VIDPN_PRESENT_PATH *Path)
@@ -1995,7 +2038,9 @@ DxgkpPinExtraPathTargetMode(
         if (Monitor == NULL ||
             !DxgkpFindTargetModeOfSize(Set, Monitor->ActiveSize.cx, Monitor->ActiveSize.cy, Monitor, &Pick))
         {
-            DxgkpFindDefaultTargetMode(Set, &Pick);
+            DxgkpLogTargetModes(Set, TargetId, Monitor);
+            if (Monitor == NULL || !DxgkpFindTargetModeWithin(Set, Monitor, &Pick))
+                DxgkpFindDefaultTargetMode(Set, &Pick);
         }
     }
     Set->PinnedModeId = Set->Modes[Pick].Id;
@@ -4162,6 +4207,9 @@ DxgkpDisplayCommitVidPnCandidateWithTarget(
                 }
                 if (!FoundPreferredTarget)
                 {
+                    DXGKRNL_WARN("DxgkpCommitVidPnToMiniport: the requested timing %ux%u is not among the %Iu of output %u\n",
+                                 (UINT)RequestedTarget->ActiveSize.cx, (UINT)RequestedTarget->ActiveSize.cy, TgtSet->NumModes,
+                                 VidPn->Paths[0].VidPnTargetId);
                     Status = STATUS_GRAPHICS_VIDPN_MODALITY_NOT_SUPPORTED;
                     goto Cleanup;
                 }
@@ -4238,6 +4286,9 @@ DxgkpDisplayCommitVidPnCandidateWithTarget(
         }
         else if (RequestedTarget != NULL)
         {
+            DXGKRNL_WARN("DxgkpCommitVidPnToMiniport: output %u has no timings to look for the requested %ux%u in\n",
+                         VidPn->Paths[0].VidPnTargetId, (UINT)RequestedTarget->ActiveSize.cx,
+                         (UINT)RequestedTarget->ActiveSize.cy);
             Status = STATUS_GRAPHICS_VIDPN_MODALITY_NOT_SUPPORTED;
             goto Cleanup;
         }
@@ -4495,6 +4546,8 @@ DxgkpDisplayCommitVidPnCandidateWithTarget(
 
             if (!FoundSource && RequestedTarget != NULL)
             {
+                DXGKRNL_WARN("DxgkpCommitVidPnToMiniport: none of the %Iu source modes fits the requested timing %ux%u\n",
+                             SrcSet->NumModes, (UINT)RequestedTarget->ActiveSize.cx, (UINT)RequestedTarget->ActiveSize.cy);
                 Status = STATUS_GRAPHICS_VIDPN_MODALITY_NOT_SUPPORTED;
                 goto Cleanup;
             }
@@ -4646,6 +4699,7 @@ DxgkpDisplayCommitVidPnCandidateWithTarget(
             goto Cleanup;
         if (!VidPnAccepted)
         {
+            DXGKRNL_WARN("DxgkpCommitVidPnToMiniport: the driver refuses the pinned modes of %Iu paths\n", VidPn->NumPaths);
             Status = STATUS_GRAPHICS_INVALID_VIDPN_TOPOLOGY;
             goto Cleanup;
         }

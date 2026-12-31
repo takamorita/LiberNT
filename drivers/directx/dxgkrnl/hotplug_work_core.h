@@ -363,6 +363,15 @@ FORCEINLINE BOOLEAN DxgkHotPlugWorkCoreSessionMayUseSource(_In_ ULONG SeatId, _I
     return ConsoleId == 0 || ConsoleId == SessionId;
 }
 
+/* Of the sizes a monitor of LimitWidth x LimitHeight can show whole, the larger one is the better stand-in for its own */
+FORCEINLINE BOOLEAN DxgkHotPlugWorkCoreIsBetterStandIn(_In_ ULONG Width, _In_ ULONG Height, _In_ ULONG LimitWidth, _In_ ULONG LimitHeight,
+                                                       _In_ ULONG BestWidth, _In_ ULONG BestHeight)
+{
+    if (Width == 0 || Height == 0 || Width > LimitWidth || Height > LimitHeight)
+        return FALSE;
+    return (ULONGLONG)Width * Height > (ULONGLONG)BestWidth * BestHeight;
+}
+
 /* The source of the seat that Target belongs to, or MAXULONG */
 FORCEINLINE ULONG DxgkHotPlugWorkCoreSeatSource(_In_reads_(32) const ULONG *SeatTargets, _In_ ULONG SeatSources, _In_ ULONG Target)
 {

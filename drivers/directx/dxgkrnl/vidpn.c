@@ -2384,6 +2384,7 @@ typedef struct _DXGKP_HOTPLUG_EXTRA_TARGET
     ULONG64 ChildConnectSequence;
     BOOLEAN EdidValid;
     UCHAR Edid[128];
+    UCHAR EdidExtensionCount;
 } DXGKP_HOTPLUG_EXTRA_TARGET;
 
 /*
@@ -2795,6 +2796,7 @@ DxgkpSnapshotHotPlugMonitor(
             Snapshot->Extra[Snapshot->ExtraCount].ChildStateGeneration = Next->StateGeneration;
             Snapshot->Extra[Snapshot->ExtraCount].ChildConnectSequence = Next->ConnectSequence;
             Snapshot->Extra[Snapshot->ExtraCount].EdidValid = Next->EdidValid;
+            Snapshot->Extra[Snapshot->ExtraCount].EdidExtensionCount = Next->EdidExtensionCount;
             if (Next->EdidValid)
                 RtlCopyMemory(Snapshot->Extra[Snapshot->ExtraCount].Edid, Next->Edid, 128);
             Snapshot->ExtraCount++;
@@ -2961,9 +2963,29 @@ DxgkpRefreshHotPlugEdid(
     return STATUS_SUCCESS;
 }
 
-VOID
+#define DXGKP_EDID_READ_INTERVAL_MS 40
+
+static BOOLEAN
+DxgkpEdidBaseBlockIsIntact(
+    _In_reads_bytes_(128) CONST UCHAR *Edid,
+    _Out_ PBOOLEAN HasHeader)
+{
+    UCHAR Sum = 0;
+    ULONG Index;
+
+    for (Index = 0; Index < 128; Index++)
+        Sum += Edid[Index];
+    *HasHeader = Edid[0] == 0 && Edid[1] == 0xFF && Edid[6] == 0xFF && Edid[7] == 0;
+    return *HasHeader && Sum == 0;
+}
+
+/* Reads the EDIDs that are missing.  A monitor that was connected a moment ago may not answer yet, so it is asked again.
+ * A wrong checksum alone does not lose the EDID, some monitors always send one.
+ * Returns TRUE if an output that was set up without its EDID has it now. */
+BOOLEAN
 DxgkVidPnRefreshConnectedChildEdids(
-    _In_ PDXGKRNL_ADAPTER Adapter)
+    _In_ PDXGKRNL_ADAPTER Adapter,
+    _In_ ULONG Attempts)
 {
     PDXGKDDI_QUERY_DEVICE_DESCRIPTOR QueryDeviceDescriptor;
     ULONG ChildUids[16];
@@ -2974,13 +2996,18 @@ DxgkVidPnRefreshConnectedChildEdids(
     DXGK_DEVICE_DESCRIPTOR Descriptor;
     PLIST_ENTRY Entry;
     ULONG Count = 0;
-    ULONG Index;
+    ULONG Index, Attempt;
+    BOOLEAN Intact, HasHeader, WasMissed = FALSE;
+    LARGE_INTEGER Interval;
     KIRQL OldIrql;
     NTSTATUS Status;
 
+    PAGED_CODE();
+    ASSERT(Attempts != 0);
+    Interval.QuadPart = -10000LL * DXGKP_EDID_READ_INTERVAL_MS;
     QueryDeviceDescriptor = DXGK_CB(Adapter, DxgkDdiQueryDeviceDescriptor);
     if (QueryDeviceDescriptor == NULL)
-        return;
+        return FALSE;
     KeAcquireSpinLock(&Adapter->ChildListLock, &OldIrql);
     for (Entry = Adapter->ChildListHead.Flink;
          Entry != &Adapter->ChildListHead && Count < RTL_NUMBER_OF(ChildUids);
@@ -2999,25 +3026,47 @@ DxgkVidPnRefreshConnectedChildEdids(
 
     for (Index = 0; Index < Count; Index++)
     {
-        RtlZeroMemory(&Descriptor, sizeof(Descriptor));
-        Descriptor.DescriptorOffset = 0;
-        Descriptor.DescriptorLength = sizeof(Edid);
-        Descriptor.DescriptorBuffer = Edid;
-        if (DxgkBeginKmdTransactionWithin(Adapter, DXGKP_CHILD_IO_LEVEL_TWO_WAIT_MS) != STATUS_SUCCESS)
-            return;
-        ASSERT(Adapter->KmdTransactionOwnerThread == PsGetCurrentThread());
-        _SEH2_TRY
+        Intact = FALSE;
+        for (Attempt = 1; ; Attempt++)
         {
-            Status = QueryDeviceDescriptor(Adapter->MiniportDeviceContext, ChildUids[Index], &Descriptor);
+            RtlZeroMemory(Edid, sizeof(Edid));
+            RtlZeroMemory(&Descriptor, sizeof(Descriptor));
+            Descriptor.DescriptorOffset = 0;
+            Descriptor.DescriptorLength = sizeof(Edid);
+            Descriptor.DescriptorBuffer = Edid;
+            if (DxgkBeginKmdTransactionWithin(Adapter, DXGKP_CHILD_IO_LEVEL_TWO_WAIT_MS) != STATUS_SUCCESS)
+                return WasMissed;
+            ASSERT(Adapter->KmdTransactionOwnerThread == PsGetCurrentThread());
+            _SEH2_TRY
+            {
+                Status = QueryDeviceDescriptor(Adapter->MiniportDeviceContext, ChildUids[Index], &Descriptor);
+            }
+            _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER)
+            {
+                Status = _SEH2_GetExceptionCode();
+            }
+            _SEH2_END;
+            DxgkEndKmdTransaction(Adapter);
+            Intact = NT_SUCCESS(Status) && DxgkpEdidBaseBlockIsIntact(Edid, &HasHeader);
+            if (Intact || Status == STATUS_MONITOR_NO_DESCRIPTOR || Status == STATUS_NOT_SUPPORTED || Attempt >= Attempts)
+                break;
+            (VOID)KeDelayExecutionThread(KernelMode, FALSE, &Interval);
         }
-        _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER)
+        DXGKRNL_INFO("DxgkVidPnRefreshConnectedChildEdids: output %lu: 0x%08lX, %s after %lu attempts\n", ChildUids[Index], Status,
+                     Intact ? "intact" : "not intact", Attempt);
+        if (!NT_SUCCESS(Status) || !HasHeader)
         {
-            Status = _SEH2_GetExceptionCode();
-        }
-        _SEH2_END;
-        DxgkEndKmdTransaction(Adapter);
-        if (!NT_SUCCESS(Status))
+            KeAcquireSpinLock(&Adapter->ChildListLock, &OldIrql);
+            for (Entry = Adapter->ChildListHead.Flink; Entry != &Adapter->ChildListHead; Entry = Entry->Flink)
+            {
+                PDXGK_CHILD_PDO_EXTENSION Child = CONTAINING_RECORD(Entry, DXGK_CHILD_PDO_EXTENSION, ListEntry);
+
+                if (Child->Descriptor.ChildUid == ChildUids[Index] && Child->StateGeneration == ChildGenerations[Index])
+                    Child->EdidMissed = TRUE;
+            }
+            KeReleaseSpinLock(&Adapter->ChildListLock, OldIrql);
             continue;
+        }
         EdidExtensionCount = DxgkPnpReadEdidExtensions(Adapter, ChildUids[Index],
                                                        Edid, EdidExtensions);
         KeAcquireSpinLock(&Adapter->ChildListLock, &OldIrql);
@@ -3034,11 +3083,14 @@ DxgkVidPnRefreshConnectedChildEdids(
                               sizeof(Child->EdidExtensions));
                 Child->EdidExtensionCount = EdidExtensionCount;
                 Child->EdidValid = TRUE;
+                WasMissed |= Child->EdidMissed;
+                Child->EdidMissed = FALSE;
             }
             break;
         }
         KeReleaseSpinLock(&Adapter->ChildListLock, OldIrql);
     }
+    return WasMissed;
 }
 
 static NTSTATUS DxgkpVidPnRebuildForHotPlugGeneration(_In_ PDXGKRNL_ADAPTER Adapter, _In_ LONG64 ExpectedGeneration, _Out_opt_ PBOOLEAN ChildrenRead);
@@ -4510,6 +4562,8 @@ DxgkpVidPnRebuildForHotPlugGeneration(
         return STATUS_INSUFFICIENT_RESOURCES;
     }
     NewPaths = OldPaths + DXGKP_MAX_PATHS;
+    /* A monitor that does not answer yet must not hold up the presents of the others */
+    (VOID)DxgkVidPnRefreshConnectedChildEdids(Adapter, DXGKP_EDID_READ_ATTEMPTS);
     (VOID)KeWaitForSingleObject(&Adapter->SharedPrimaryMutex, Executive, KernelMode, FALSE, NULL);
     DxgkpBeginSharedSurfaceMutationLocked(Adapter);
     if (!DxgkBeginKmdTransaction(Adapter))
@@ -4534,10 +4588,22 @@ DxgkpVidPnRebuildForHotPlugGeneration(
         goto Cleanup;
     }
     DxgkpBindVidPnTargetsToChildren(Adapter, (PDXGKP_VIDPN)OldVidPn);
-    DxgkVidPnRefreshConnectedChildEdids(Adapter);
+    (VOID)DxgkVidPnRefreshConnectedChildEdids(Adapter, 1);
     Status = DxgkpSnapshotHotPlugMonitor(Adapter, (PDXGKP_VIDPN)OldVidPn, ExpectedGeneration, Snapshot);
     if (!NT_SUCCESS(Status))
         goto Cleanup;
+    if (Snapshot->Connected)
+    {
+        ULONG Extra;
+
+        DXGKRNL_INFO("DxgkVidPnRebuildForHotPlug: output %lu %s EDID, %lu of %lu extensions\n", Snapshot->ChildUid,
+                     Snapshot->EdidValid ? "with" : "without", (ULONG)Snapshot->EdidExtensionCount,
+                     Snapshot->EdidValid ? (ULONG)Snapshot->Edid[126] : 0);
+        for (Extra = 0; Extra < Snapshot->ExtraCount; Extra++)
+            DXGKRNL_INFO("DxgkVidPnRebuildForHotPlug: output %lu %s EDID, %lu of %lu extensions\n", Snapshot->Extra[Extra].ChildUid,
+                         Snapshot->Extra[Extra].EdidValid ? "with" : "without", (ULONG)Snapshot->Extra[Extra].EdidExtensionCount,
+                         Snapshot->Extra[Extra].EdidValid ? (ULONG)Snapshot->Extra[Extra].Edid[126] : 0);
+    }
     if (ChildrenRead != NULL)
         *ChildrenRead = TRUE;
     Status = DxgkpRefreshHotPlugEdid(Adapter, Snapshot);
@@ -10689,6 +10755,10 @@ DxgkVidPnSetVideoMode(
             goto Cleanup;
         }
     }
+    DXGKRNL_INFO("DxgkVidPnSetVideoMode: source %u output %u path %Iu of %Iu: %ux%u, timing %ux%u %u/%u Hz\n", Cache->SourceId,
+                 Cache->TargetId, PathIndex, Current->NumPaths, Entry->Mode.Width, Entry->Mode.Height,
+                 (UINT)Entry->Target.ActiveSize.cx, (UINT)Entry->Target.ActiveSize.cy,
+                 Entry->Target.VSyncFreq.Numerator, Entry->Target.VSyncFreq.Denominator);
     Status = DxgkpDisplayCommitVidPnCandidateWithTarget(Adapter, (D3DKMDT_HVIDPN)Candidate,
                                                          PathIndex == 0 ? &Entry->Target : &OldTarget, &Result);
     if (NT_SUCCESS(Status) && (!Result.VidPnCommitted || Result.CommittedWidth != NewWidth || Result.CommittedHeight != NewHeight))
@@ -10729,6 +10799,7 @@ DxgkVidPnSetVideoMode(
     }
     if (!NT_SUCCESS(Status))
     {
+        DXGKRNL_WARN("DxgkVidPnSetVideoMode: source %u keeps its mode, 0x%08lX\n", Cache->SourceId, Status);
         /* A failed commit can have changed hardware partially. Reapply the
          * old pinned source and exact timing before exposing its old state. */
         if (SwitchPrimary)

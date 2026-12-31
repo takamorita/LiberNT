@@ -765,7 +765,7 @@ DxgkPnpReadEdidExtensions(
         DxgkEndKmdTransaction(Adapter);
         if (!NT_SUCCESS(Status))
         {
-            DXGKRNL_TRACE("DxgkPnpReadEdidExtensions: ChildUid %lu block %u "
+            DXGKRNL_WARN("DxgkPnpReadEdidExtensions: ChildUid %lu block %u "
                           "not read (0x%08lX)\n", ChildUid, Read + 1, Status);
             break;
         }
@@ -2058,7 +2058,9 @@ DxgkpEnumerateChildren(
     if (TopologyChanged)
         (VOID)DxgkVidPnQueueHotPlugRebuild(Adapter);
 
-    DxgkVidPnRefreshConnectedChildEdids(Adapter);
+    /* The modes of an output that was set up without its EDID are listed again */
+    if (DxgkVidPnRefreshConnectedChildEdids(Adapter, DXGKP_EDID_READ_ATTEMPTS))
+        (VOID)DxgkVidPnQueueHotPlugRebuild(Adapter);
     return DxgkpEnsureChildDeviceObjects(Adapter, ExpectedEpoch);
 }
 
