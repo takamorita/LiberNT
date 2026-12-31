@@ -102,6 +102,41 @@ MDEVOBJ_bStoredDuplicateMode(
     return FALSE;
 }
 
+/* The first desktop takes a display in the mode it runs in when its driver refuses the stored one, as it can next to other displays */
+static PPDEVOBJ
+MDEVOBJ_pCreateRunningPdev(
+    _Inout_ PGRAPHICS_DEVICE pGraphicsDevice,
+    _In_ const DEVMODEW *pdmRefused,
+    _In_ ULONG dwAccelerationLevel)
+{
+    VIDEO_MODE_INFORMATION ModeInfo;
+    DEVMODEW dmRunning;
+    PDEVMODEW pdmRunning;
+    PPDEVOBJ ppdev;
+    ULONG cbReturned = 0;
+
+    if (EngDeviceIoControl((HANDLE)pGraphicsDevice->DeviceObject, IOCTL_VIDEO_QUERY_CURRENT_MODE, NULL, 0, &ModeInfo,
+                           sizeof(ModeInfo), &cbReturned) != ERROR_SUCCESS ||
+        cbReturned < sizeof(ModeInfo) || ModeInfo.VisScreenWidth == 0 || ModeInfo.VisScreenHeight == 0)
+    {
+        return NULL;
+    }
+    RtlZeroMemory(&dmRunning, sizeof(dmRunning));
+    dmRunning.dmSize = sizeof(dmRunning);
+    dmRunning.dmPelsWidth = ModeInfo.VisScreenWidth;
+    dmRunning.dmPelsHeight = ModeInfo.VisScreenHeight;
+    dmRunning.dmDisplayFrequency = ModeInfo.Frequency;
+    dmRunning.dmPosition = pdmRefused->dmPosition;
+    dmRunning.dmFields = DM_PELSWIDTH | DM_PELSHEIGHT | DM_DISPLAYFREQUENCY | DM_POSITION;
+    if (!LDEVOBJ_bProbeAndCaptureDevmode(pGraphicsDevice, &dmRunning, &pdmRunning, TRUE))
+        return NULL;
+    WARN("'%S' starts at %lux%lu instead of %lux%lu\n", pGraphicsDevice->szWinDeviceName, pdmRunning->dmPelsWidth,
+         pdmRunning->dmPelsHeight, pdmRefused->dmPelsWidth, pdmRefused->dmPelsHeight);
+    ppdev = PDEVOBJ_Create(pGraphicsDevice, pdmRunning, dwAccelerationLevel, LDEV_DEVICE_DISPLAY);
+    ExFreePoolWithTag(pdmRunning, GDITAG_DEVMODE);
+    return ppdev;
+}
+
 PMDEVOBJ
 MDEVOBJ_Create(
     _In_opt_ PUNICODE_STRING pustrDeviceName,
@@ -212,6 +247,8 @@ MDEVOBJ_Create(
                 }
             }
             ppdev = PDEVOBJ_Create(pGraphicsDevice, localPdm, dwAccelerationLevel, LDEV_DEVICE_DISPLAY);
+            if (ppdev == NULL && pdm == NULL && gpmdev == NULL)
+                ppdev = MDEVOBJ_pCreateRunningPdev(pGraphicsDevice, localPdm, dwAccelerationLevel);
             ExFreePoolWithTag(localPdm, GDITAG_DEVMODE);
         }
         else

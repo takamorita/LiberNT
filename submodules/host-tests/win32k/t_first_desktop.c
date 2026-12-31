@@ -18,7 +18,7 @@ static GRAPHICS_DEVICE Devices[DISPLAY_COUNT];
 static PDEVOBJ Pdevs[DISPLAY_COUNT];
 static DEVMODEW Modes[DISPLAY_COUNT];
 static BOOL Joins[DISPLAY_COUNT], New[DISPLAY_COUNT], On[DISPLAY_COUNT];
-static ULONG Switched[DISPLAY_COUNT], FailPdev, FailDesktop;
+static ULONG Switched[DISPLAY_COUNT], FailPdev, FailDesktop, RefuseStored;
 
 /* The desktop grows with each display after the first, and only that allocation can fail here */
 static PVOID
@@ -100,11 +100,31 @@ LDEVOBJ_bProbeAndCaptureDevmode(PGRAPHICS_DEVICE pGraphicsDevice, PDEVMODEW pdmR
     CheckOn(pGraphicsDevice);
     *ppdmSelected = ExAllocatePoolZero(PagedPool, sizeof(DEVMODEW), GDITAG_DEVMODE);
     (*ppdmSelected)->dmSize = sizeof(DEVMODEW);
-    (*ppdmSelected)->dmPelsWidth = 1024;
-    (*ppdmSelected)->dmPelsHeight = 768;
+    (*ppdmSelected)->dmPelsWidth = (pdmRequested->dmFields & DM_PELSWIDTH) ? pdmRequested->dmPelsWidth : 1024;
+    (*ppdmSelected)->dmPelsHeight = (pdmRequested->dmFields & DM_PELSHEIGHT) ? pdmRequested->dmPelsHeight : 768;
     (*ppdmSelected)->dmBitsPerPel = 32;
     (*ppdmSelected)->dmFields = DM_PELSWIDTH | DM_PELSHEIGHT | DM_BITSPERPEL;
     return TRUE;
+}
+
+/* The displays that refuse their stored mode run in another one since the start */
+DWORD APIENTRY
+EngDeviceIoControl(HANDLE hDevice, DWORD dwIoControlCode, LPVOID lpInBuffer, DWORD nInBufferSize, LPVOID lpOutBuffer, DWORD nOutBufferSize,
+                   LPDWORD lpBytesReturned)
+{
+    ULONG i = Index((PGRAPHICS_DEVICE)hDevice);
+    PVIDEO_MODE_INFORMATION Mode = lpOutBuffer;
+
+    HOST_CHECK(i < DISPLAY_COUNT && dwIoControlCode == IOCTL_VIDEO_QUERY_CURRENT_MODE && nOutBufferSize >= sizeof(*Mode));
+    if (!((RefuseStored >> i) & 1))
+        return ERROR_NOT_READY;
+    CheckOn(&Devices[i]);
+    RtlZeroMemory(Mode, sizeof(*Mode));
+    Mode->VisScreenWidth = 1280;
+    Mode->VisScreenHeight = 720;
+    Mode->Frequency = 60;
+    *lpBytesReturned = sizeof(*Mode);
+    return ERROR_SUCCESS;
 }
 
 PPDEVOBJ
@@ -112,8 +132,11 @@ PDEVOBJ_Create(PGRAPHICS_DEVICE pGraphicsDevice, PDEVMODEW pdm, ULONG dwAccelera
 {
     CheckOn(pGraphicsDevice);
     pGraphicsDevice->StateFlags |= DISPLAY_DEVICE_ATTACHED_TO_DESKTOP;
-    if (FailPdev & (1 << Index(pGraphicsDevice)))
+    if ((FailPdev & (1 << Index(pGraphicsDevice))) ||
+        ((RefuseStored & (1 << Index(pGraphicsDevice))) && gpmdev == NULL && pdm->dmPelsWidth == 1024))
+    {
         return NULL;
+    }
     Pdevs[Index(pGraphicsDevice)].pGraphicsDevice = pGraphicsDevice;
     Pdevs[Index(pGraphicsDevice)].pdmwDev = &Modes[Index(pGraphicsDevice)];
     RtlCopyMemory(&Modes[Index(pGraphicsDevice)], pdm, sizeof(DEVMODEW));
@@ -148,6 +171,7 @@ TestStart(ULONG Primary, ULONG JoinMask, ULONG NewMask, ULONG OffMask)
         On[i] = !((OffMask >> i) & 1);
         Switched[i] = 0;
         Devices[i].bSourceOnToJoin = Devices[i].bSourceLeftOn = FALSE;
+        Devices[i].DeviceObject = (PDEVICE_OBJECT)&Devices[i];
     }
     Failing = FailMask;
     gpmdev = NULL;
@@ -155,6 +179,12 @@ TestStart(ULONG Primary, ULONG JoinMask, ULONG NewMask, ULONG OffMask)
     HOST_CHECK(pmdev != NULL || FailPdev != 0);
     for (i = 0; pmdev != NULL && i < pmdev->cDev; i++)
         Present |= 1 << Index(pmdev->dev[i].ppdev->pGraphicsDevice);
+    for (i = 0; RefuseStored != 0 && i < DISPLAY_COUNT; i++)
+    {
+        HOST_CHECK_MSG(!Joins[i] || (Present & (1 << i)), "refused 0x%x: display %u is not on the desktop", RefuseStored, i);
+        HOST_CHECK_MSG(!(Present & (1 << i)) || Modes[i].dmPelsWidth == (((RefuseStored >> i) & 1) ? 1280 : 1024),
+                       "refused 0x%x: display %u is %lu wide", RefuseStored, i, Modes[i].dmPelsWidth);
+    }
     for (i = 0; i < DISPLAY_COUNT; i++)
     {
         HOST_CHECK(!Devices[i].bSourceOnToJoin && !Devices[i].bSourceLeftOn);
@@ -211,6 +241,13 @@ main(void)
                 for (OffMask = 0; OffMask < 8; OffMask++)
                     TestStart(Primary, JoinMask, 0, OffMask);
     FailDesktop = 0;
+    /* A driver can refuse the stored mode of one display next to the mode that another one runs in */
+    for (RefuseStored = 1; RefuseStored < 8; RefuseStored++)
+        for (Primary = 0; Primary < DISPLAY_COUNT; Primary++)
+            for (JoinMask = 1; JoinMask < 8; JoinMask++)
+                for (OffMask = 0; OffMask < 8; OffMask++)
+                    TestStart(Primary, JoinMask, 0, OffMask);
+    RefuseStored = 0;
     for (FailPdev = 0; FailPdev < 8; FailPdev++)
         for (Primary = 0; Primary < DISPLAY_COUNT; Primary++)
             for (JoinMask = 0; JoinMask < 8; JoinMask++)
