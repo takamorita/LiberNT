@@ -3315,6 +3315,25 @@ UserFitJoiningMode(
     ExFreePoolWithTag(pdm, GDITAG_DEVMODE);
 }
 
+/* The rate stored for a display can be gone from the list of its monitor: the list has an entry for the mode in use, and another
+ * monitor lists other rates. The stored size then comes back at the nearest rate */
+static VOID
+UserFitStoredRate(
+    _In_ PGRAPHICS_DEVICE pGraphicsDevice,
+    _Inout_ PDEVMODEW pdm)
+{
+    PDEVMODEW pdmListed;
+
+    if (!(pdm->dmFields & DM_DISPLAYFREQUENCY) || !UserDeviceListsSize(pGraphicsDevice, pdm->dmPelsWidth, pdm->dmPelsHeight) ||
+        !LDEVOBJ_bProbeAndCaptureDevmode(pGraphicsDevice, pdm, &pdmListed, TRUE))
+    {
+        return;
+    }
+    if (pdmListed->dmPelsWidth == pdm->dmPelsWidth && pdmListed->dmPelsHeight == pdm->dmPelsHeight)
+        pdm->dmDisplayFrequency = pdmListed->dmDisplayFrequency;
+    ExFreePoolWithTag(pdmListed, GDITAG_DEVMODE);
+}
+
 /* The driver stores a mode and the origin for a display that nobody arranged. Such a display keeps the place it has, or
  * gets that of a new one */
 static NTSTATUS
@@ -3331,8 +3350,16 @@ UserEnumArrangedDisplaySettings(
     ASSERT(gpmdev != NULL);
     RtlInitUnicodeString(&ustrName, pGraphicsDevice->szWinDeviceName);
     Status = UserEnumRegistryDisplaySettings(&ustrName, pdm);
-    if (!NT_SUCCESS(Status) || EngpHasSavedDisplayAttach(pGraphicsDevice))
+    if (!NT_SUCCESS(Status))
         return Status;
+    if (ppdev != NULL)
+        PDEVOBJ_vRefreshModeList(ppdev);
+    if (EngpHasSavedDisplayAttach(pGraphicsDevice))
+    {
+        if (ppdev != NULL)
+            UserFitStoredRate(pGraphicsDevice, pdm);
+        return Status;
+    }
     if (ppdev == NULL)
     {
         pdm->dmSize = sizeof(*pdm);
@@ -3350,6 +3377,7 @@ UserEnumArrangedDisplaySettings(
         }
         pdm->dmPosition = ppdev->pdmwDev->dmPosition;
         pdm->dmFields |= DM_POSITION;
+        UserFitStoredRate(pGraphicsDevice, pdm);
     }
     return Status;
 }
@@ -3903,18 +3931,17 @@ IntChangeDisplaySettings(
     if (!pdm)
     {
         /* Get the registry settings */
-        pGraphicsDevice = pustrDevice != NULL && gpmdev != NULL ? EngpFindGraphicsDevice(pustrDevice, 0) : NULL;
+        if (pustrDevice == NULL)
+            EngpUpdateGraphicsDeviceList();
+        ppdev = gpmdev != NULL ? UserGetDisplaySettingsPDEV(pustrDevice) : NULL;
+        pGraphicsDevice = ppdev != NULL ? ppdev->pGraphicsDevice :
+                          pustrDevice != NULL && gpmdev != NULL ? EngpFindGraphicsDevice(pustrDevice, 0) : NULL;
         if (pGraphicsDevice != NULL)
-        {
-            ppdev = EngpGetPDEV(pustrDevice);
             Status = UserEnumArrangedDisplaySettings(pGraphicsDevice, ppdev, TRUE, &dm);
-            if (ppdev != NULL)
-                PDEVOBJ_vRelease(ppdev);
-        }
         else
-        {
             Status = UserEnumRegistryDisplaySettings(pustrDevice, &dm);
-        }
+        if (ppdev != NULL)
+            PDEVOBJ_vRelease(ppdev);
         if (!NT_SUCCESS(Status))
         {
             ERR("Could not load registry settings\n");
