@@ -1964,7 +1964,7 @@ co_IntGetPeekMessage( PMSG pMsg,
 
            co_IntCallMessageHook(WH_GETMESSAGE, HC_ACTION, RemoveMsg & PM_REMOVE, pMsg);
 
-           if ( bGMSG || pMsg->message == WM_PAINT) break;
+           break;
         }
 
         if ( bGMSG )
