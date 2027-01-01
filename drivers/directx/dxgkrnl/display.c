@@ -5562,7 +5562,8 @@ DxgkpPresentSourceRects(
         ASSERT(Source != NULL);
         if (!DxgkVidPnGetCommittedSourceSize(Adapter, VidPnSourceId, &SharedSurface.CommittedWidth, &SharedSurface.CommittedHeight))
         {
-            Status = STATUS_DEVICE_NOT_READY;
+            /* The monitor of this source is gone: the compositor waits for it to return and keeps its device */
+            Status = STATUS_GRAPHICS_PRESENT_OCCLUDED;
             goto Cleanup;
         }
     }
