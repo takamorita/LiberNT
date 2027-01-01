@@ -6126,6 +6126,8 @@ IntCompositionExportChildLayer(
         Window->LayerFlags |= DWM_WINDOW_DX_SCANOUT;
     if (Redirect->DxFlags & DWM_DX_PUBLISH_FLIP)
         Window->LayerFlags |= DWM_WINDOW_DX_FLIP;
+    if (Redirect->DxFlags & DWM_DX_PUBLISH_UNSCALED)
+        Window->LayerFlags |= DWM_WINDOW_DX_UNSCALED;
     Window->DxGlobalShare = Redirect->DxGlobalShare;
     Window->DxGeneration = Redirect->DxGeneration;
     Window->DxAdapterLuid = Redirect->DxAdapterLuid;
@@ -6145,6 +6147,8 @@ IntCompositionExportChildLayer(
     Window->DxSourceY = Redirect->DxSourceY;
     Window->DxSourceWidth = Redirect->DxSourceWidth ? Redirect->DxSourceWidth : Redirect->DxInfo.Width;
     Window->DxSourceHeight = Redirect->DxSourceHeight ? Redirect->DxSourceHeight : Redirect->DxInfo.Height;
+    Window->DxRotation = Redirect->DxRotation;
+    Window->DxColorSpace = Redirect->DxColorSpace;
     Window->ClientX = Top->ClientX;
     Window->ClientY = Top->ClientY;
     Window->ClientWidth = Top->ClientWidth;
