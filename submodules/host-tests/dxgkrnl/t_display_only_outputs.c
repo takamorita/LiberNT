@@ -158,6 +158,23 @@ CheckPresent(PCSTR Case, LONG Left, LONG Top, LONG Right, LONG Bottom)
     Presents = 0;
 }
 
+/* The compositor of the output, which renders on another adapter, shows a frame */
+static NTSTATUS
+Compose(VOID)
+{
+    static DXGKP_COMPOSITOR_SOURCE_OWNER Owner;
+    NTSTATUS Status;
+
+    Owner.AdapterLuid = Adapter.AdapterLuid;
+    Owner.SourceId = 1;
+    Owner.Generation = 7;
+    DxgkpEnsureSourceOwnerMutex();
+    InsertTailList(&g_CompositorSourceOwnerList, &Owner.Entry);
+    Status = DxgkDisplayPresentCrossAdapter(&Adapter, 1, Picture, Mode[1].cx * 4, sizeof(Picture), NULL, 0, Owner.Generation);
+    RemoveEntryList(&Owner.Entry);
+    return Status;
+}
+
 int
 main(void)
 {
@@ -176,12 +193,16 @@ main(void)
     CheckPresent("the whole output", 0, 0, 1280, 800);
     HOST_CHECK(Draw(&BeyondTheDesktop) == STATUS_SUCCESS);
     CheckPresent("a part beyond the size of the desktop source", 1100, 700, 1280, 800);
+    HOST_CHECK(Compose() == STATUS_SUCCESS);
+    CheckPresent("a frame of the compositor", 0, 0, 1280, 800);
     Stop();
 
     /* An output without a path has no size, whatever mode it had */
     Start(TRUE, 1);
     HOST_CHECK(!DxgkVidPnGetSourcePrimarySize(&Adapter, 1, &Width, &Height));
     HOST_CHECK(Draw(NULL) == STATUS_DEVICE_NOT_READY && Presents == 0);
+    /* Any other failure makes the compositor create its device again, over and over until a monitor returns */
+    HOST_CHECK_MSG(Compose() == STATUS_GRAPHICS_PRESENT_OCCLUDED && Presents == 0, "a frame for an output without a monitor is not occluded");
     Stop();
 
     /* A full miniport scans out a primary of the source's own, which this one has not got yet */
