@@ -1706,6 +1706,10 @@ DwmComposeLoop(HANDLE hStopEvent)
             {
                 if (newDxFrame)
                 {
+                    /* The answer lets the application draw its next frame: without a refresh to wait for, it paces that too */
+                    if (sinceCompose < DWM_OCCLUDED_FRAME_MS)
+                        Sleep(DWM_OCCLUDED_FRAME_MS - sinceCompose);
+                    occludedComposeLast = GetTickCount();
                     for (i = 0; i < hdr->Count; ++i)
                         DwmDxAcknowledgeSurface(&wins[i]);
                     DwmDxIdleFrames(NULL, 0);
