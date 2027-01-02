@@ -377,7 +377,11 @@ W32kCreatePdev(
         if ((Mode == NULL || !W32kMatchDisplayMode(Pdev, &Pdev->DevMode)) && !W32kStoredDisplayMode(Pdev, &Pdev->DevMode))
             RtlZeroMemory(&Pdev->DevMode, sizeof(Pdev->DevMode));
     }
-    /* TODO: the mode stored for a display that starts with the session; the driver's default is taken */
+    else if (!W32kStoredDisplayMode(Pdev, &Pdev->DevMode))
+    {
+        RtlZeroMemory(&Pdev->DevMode, sizeof(Pdev->DevMode));
+    }
+TryMode:
     Pdev->DevMode.dmDriverExtra = 0;
     Pdev->DevMode.dmSize = sizeof(DEVMODEW);
     Pdev->DevMode.dmSpecVersion = DM_SPECVERSION;
@@ -387,6 +391,12 @@ W32kCreatePdev(
     Pdev->DriverPdev = ((PFN_DrvEnablePDEV)W32K_PDEV_FUNCTION(Pdev, INDEX_DrvEnablePDEV))(
         &Pdev->DevMode, NULL, HS_DDI_MAX, Patterns, sizeof(GDIINFO), (PULONG)&Pdev->GdiInfo, sizeof(DEVINFO),
         &Pdev->DevInfo, (HDEV)Pdev, DisplayName, (HANDLE)Pdev->Device);
+    if (Pdev->DriverPdev == NULL && !Join && Pdev->DevMode.dmPelsWidth != 0)
+    {
+        DPRINT1("win32kbase: the display driver refused the stored mode of %wZ\n", &Pdev->DeviceName);
+        RtlZeroMemory(&Pdev->DevMode, sizeof(Pdev->DevMode));
+        goto TryMode;
+    }
     if (Pdev->DriverPdev == NULL)
     {
         DPRINT1("win32kbase: the display driver refused %wZ\n", &Pdev->DeviceName);
@@ -821,7 +831,9 @@ W32kStartDisplayDevices(VOID)
         if (!NT_SUCCESS(Status) || Data.Value.Type != REG_SZ)
             continue;
 
+        W32kLockTopology();
         Status = W32kCreatePdev(Number, FALSE, NULL, &Pdev);
+        W32kUnlockTopology();
         if (!NT_SUCCESS(Status))
             continue;
 
